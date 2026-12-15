@@ -1,0 +1,244 @@
+//! The clipboard daemon.
+//!
+//! A single thread sleeps in `poll()` on three file descriptors: the display
+//! connection, the IPC socket and a signalfd for SIGINT/SIGTERM/SIGHUP. It
+//! uses no CPU while nothing happens. Paste requests for large content are
+//! written from short-lived threads (Wayland) or chunk by chunk (X11 INCR).
+
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use crate::clipboard::{self, Backend, Event, Policy};
+use crate::ipc::Request;
+use crate::paths::Paths;
+use crate::settings;
+use crate::store::{self, Store};
+
+/// Log captures and skipped content (`saklasak daemon -v`).
+static VERBOSE: AtomicBool = AtomicBool::new(false);
+
+macro_rules! verbose {
+    ($($arg:tt)*) => {
+        if VERBOSE.load(Ordering::Relaxed) {
+            eprintln!("saklasak: {}", format_args!($($arg)*));
+        }
+    };
+}
+
+/// Run the daemon in the foreground until it is told to quit.
+pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
+    VERBOSE.store(verbose, Ordering::Relaxed);
+    // Block the signals before any thread exists so all threads inherit it.
+    let signals = signal_fd()?;
+    let listener = bind(&paths.socket)?;
+    let result = (|| {
+        let store = Store::open(paths)?;
+        let (files, rows) = store.cleanup_orphans()?;
+        if files + rows > 0 {
+            verbose!("removed {files} unused image file(s) and {rows} broken entry(s)");
+        }
+        crate::db::maybe_incremental_vacuum(&store.conn)?;
+        let backend = clipboard::connect()?;
+        eprintln!("saklasak: watching the clipboard ({})", backend.name());
+        Daemon { store, backend, listener, quit: false }.run(signals)
+    })();
+    let _ = std::fs::remove_file(&paths.socket);
+    result
+}
+
+struct Daemon {
+    store: Store,
+    backend: Box<dyn Backend>,
+    listener: UnixListener,
+    quit: bool,
+}
+
+impl Daemon {
+    fn run(&mut self, signals: OwnedFd) -> Result<()> {
+        // The first pass reports the clipboard's state at startup: content
+        // is captured, an empty clipboard gets the newest entry.
+        let mut readable = false;
+        while !self.quit {
+            let policy = self.policy()?;
+            for event in self.backend.after_poll(readable, &policy)? {
+                if let Err(e) = self.on_event(event) {
+                    eprintln!("saklasak: {e:#}");
+                }
+            }
+
+            let display = self.backend.before_poll()?;
+            let mut fds = [display, self.listener.as_raw_fd(), signals.as_raw_fd()].map(|fd| {
+                libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
+            });
+            // SAFETY: `fds` is a valid array for the duration of the call.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    readable = false;
+                    continue;
+                }
+                return Err(err.into());
+            }
+            readable = fds[0].revents != 0;
+            if fds[2].revents != 0 {
+                verbose!("signal received, exiting");
+                break;
+            }
+            if fds[1].revents != 0 {
+                self.accept_clients();
+            }
+        }
+        Ok(())
+    }
+
+    /// Current capture policy from the settings.
+    fn policy(&self) -> Result<Policy> {
+        let s = self.store.settings()?;
+        Ok(Policy {
+            capture: !settings::is_paused(&self.store.conn)?,
+            images: s.images,
+            max_size: s.max_entry_size,
+        })
+    }
+
+    fn on_event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Copied(clip) => {
+                let settings = self.store.settings()?;
+                match store::prepare(clip, &settings, false) {
+                    Err(why) => verbose!("skipped: {why}"),
+                    Ok(clip) => {
+                        let h = self.store.active_history()?;
+                        let stored = self.store.add(&h, &clip)?;
+                        verbose!(
+                            "{} entry {} ({}, {} bytes)",
+                            if stored.duplicate { "moved" } else { "stored" },
+                            stored.id,
+                            clip.mime(),
+                            clip.size()
+                        );
+                        // Own the content so it survives the source app.
+                        self.backend.publish(&clip)?;
+                        crate::db::maybe_incremental_vacuum(&self.store.conn)?;
+                    }
+                }
+            }
+            Event::Ignored(why) => verbose!("skipped: {why}"),
+            Event::Emptied => {
+                if !settings::is_paused(&self.store.conn)? {
+                    self.publish_newest()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Publish the newest entry of the active history, if there is one.
+    fn publish_newest(&mut self) -> Result<()> {
+        let h = self.store.active_history()?;
+        if let Some(id) = self.store.top(&h)? {
+            let clip = self.store.content(id)?;
+            self.backend.publish(&clip)?;
+            verbose!("published entry {id} from history '{}'", h.name);
+        }
+        Ok(())
+    }
+
+    fn accept_clients(&mut self) {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if let Err(e) = self.serve_client(stream) {
+                        eprintln!("saklasak: client request failed: {e:#}");
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    eprintln!("saklasak: accept failed: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Read one request line and write one reply line.
+    fn serve_client(&mut self, stream: UnixStream) -> Result<()> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        let mut line = String::new();
+        BufReader::new(&stream).take(256).read_line(&mut line)?;
+        if line.is_empty() {
+            return Ok(()); // A liveness probe, such as a second daemon starting.
+        }
+        let reply = match Request::parse(&line) {
+            None => "err unknown request".to_string(),
+            Some(req) => match self.handle(req) {
+                Ok(detail) if detail.is_empty() => "ok".to_string(),
+                Ok(detail) => format!("ok {detail}"),
+                Err(e) => format!("err {e:#}"),
+            },
+        };
+        writeln!(&stream, "{reply}")?;
+        Ok(())
+    }
+
+    fn handle(&mut self, req: Request) -> Result<String> {
+        match req {
+            Request::Sync => self.publish_newest()?,
+            Request::Clear => self.backend.clear()?,
+            Request::Ping => return Ok(self.backend.name().to_string()),
+            Request::Quit => self.quit = true,
+        }
+        Ok(String::new())
+    }
+}
+
+/// Bind the IPC socket, refusing to start if another daemon answers on it.
+fn bind(path: &Path) -> Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let listener = match UnixListener::bind(path) {
+        Ok(l) => l,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+            if UnixStream::connect(path).is_ok() {
+                bail!("another saklasak daemon is already running");
+            }
+            // A stale socket left by a daemon that crashed.
+            std::fs::remove_file(path)?;
+            UnixListener::bind(path)?
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot bind {}", path.display())),
+    };
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// Block SIGINT, SIGTERM and SIGHUP and return a signalfd that reports them.
+fn signal_fd() -> Result<OwnedFd> {
+    // SAFETY: plain libc calls on a locally owned sigset; the returned fd is
+    // checked before it is wrapped.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut mask);
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::sigaddset(&mut mask, sig);
+        }
+        if libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) != 0 {
+            bail!("cannot block signals");
+        }
+        let fd: RawFd = libc::signalfd(-1, &mask, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("signalfd");
+        }
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}

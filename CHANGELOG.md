@@ -25,5 +25,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `switch-history`, `rename-history`, `backup-item`, `backup-history`,
   `empty`, `delete-history`), capture state (`pause`, `resume`, `status`),
   settings and `compact`. Bare `saklasak` lists or stores piped input.
+- Daemon (`saklasak daemon [-v]`): a single-threaded poll loop that captures
+  clipboard changes, takes ownership of every captured entry so content
+  survives the source application, publishes the newest entry at startup
+  when the clipboard is empty and after the source of the clipboard exits,
+  and answers CLI requests. Single instance; exits cleanly on SIGINT/SIGTERM.
+- X11 backend: XFixes owner notifications, INCR transfers in both
+  directions, TARGETS/TIMESTAMP support.
+- Wayland backend: ext-data-control-v1, falling back to
+  wlr-data-control-unstable-v1; X11 is used when neither is available.
+- Sensitive content marked with `x-kde-passwordManagerHint: secret` or
+  `application/x-nspasteboard-concealed-type` is neither stored nor owned.
 - Socket protocol through which the CLI asks the daemon to update the
   clipboard.

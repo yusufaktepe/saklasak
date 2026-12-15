@@ -48,6 +48,12 @@ pub fn run() -> Result<std::process::ExitCode> {
             print!("{HELP}");
             return Ok(std::process::ExitCode::SUCCESS);
         }
+        Some("daemon") => {
+            let args = Args::parse(&mut parser, &["-v", "--verbose"], &[])?;
+            args.expect(0, 0, "daemon [-v]")?;
+            crate::daemon::run(&paths, args.has("-v") || args.has("--verbose"))?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         Some("quit") => {
             Args::parse(&mut parser, &[], &[])?.expect(0, 0, "quit")?;
             if ipc::send(&paths.socket, Request::Quit)?.is_none() {

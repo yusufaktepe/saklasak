@@ -59,7 +59,8 @@ Manage histories
                               permanent.
 
 Capture
-  daemon                      Run the clipboard watcher in the foreground
+  daemon [-v]                 Run the clipboard watcher in the foreground;
+                              -v logs captures and skipped content
   pause                       Pause capture (alias: stop)
   resume                      Resume capture (alias: start)
   status                      Show capture state, daemon and active history
