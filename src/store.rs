@@ -204,6 +204,16 @@ impl Store {
         })
     }
 
+    /// Start a write transaction. `BEGIN IMMEDIATE` takes the write lock up
+    /// front, waiting for other writers; a deferred transaction would fail
+    /// with SQLITE_BUSY when upgrading from read to write in WAL mode.
+    fn write_tx(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
+    }
+
     pub fn settings(&self) -> Result<Settings> {
         Settings::load(&self.conn)
     }
@@ -273,10 +283,13 @@ impl Store {
 
     /// Return the history named `name`, creating it if needed.
     pub fn ensure_history(&self, name: &str) -> Result<History> {
-        match self.history_by_name(name)? {
-            Some(h) => Ok(h),
-            None => self.create_history(name),
-        }
+        let tx = self.write_tx()?;
+        let h = match self.history_by_name(name)? {
+            Some(h) => h,
+            None => self.create_history(name)?,
+        };
+        tx.commit()?;
+        Ok(h)
     }
 
     /// All histories with their entry counts, sorted by name.
@@ -325,7 +338,7 @@ impl Store {
                 h.name
             );
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let paths = self.delete_where("history_id = ?1", params![h.id])?;
         tx.execute("DELETE FROM histories WHERE id = ?1", [h.id])?;
         tx.commit()?;
@@ -334,7 +347,7 @@ impl Store {
 
     /// Copy every entry of `src` into a new history `dest`.
     pub fn copy_history(&self, src: &History, dest: &str, skip_images: bool) -> Result<History> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let new = self.create_history(dest)?;
         // seq values are only compared within a history, so copying them
         // keeps the order.
@@ -381,7 +394,7 @@ impl Store {
     pub fn add(&self, h: &History, clip: &Clip) -> Result<Stored> {
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let seq = self.next_seq(h.id)?;
         let existing: Option<i64> = tx
             .query_row(
@@ -671,7 +684,7 @@ impl Store {
 
     /// Delete entries by ID, favourites included.
     pub fn delete(&self, ids: &[i64]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut paths = Vec::new();
         for id in ids {
             paths.extend(self.delete_where("id = ?1", [id])?);
@@ -687,7 +700,7 @@ impl Store {
     pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<Stored> {
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let other: Option<i64> = tx
             .query_row(
                 "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2 AND id != ?3
@@ -759,7 +772,7 @@ impl Store {
         let hash: Vec<u8> =
             self.conn
                 .query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let seq = self.next_seq(dest.id)?;
         let existing: Option<i64> = tx
             .query_row(
@@ -816,7 +829,7 @@ impl Store {
     /// checks follow the new setting.
     pub fn rehash_text(&self) -> Result<()> {
         let s = self.settings()?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         {
             let mut read = tx.prepare("SELECT id, text FROM entries WHERE kind = 0")?;
             let mut write = tx.prepare("UPDATE entries SET hash = ?1 WHERE id = ?2")?;

@@ -54,31 +54,58 @@ const MIGRATIONS: &[&str] = &[
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .with_context(|| format!("cannot open database {}", path.display()))?;
-    configure(&conn)?;
-    migrate(&conn)?;
+    retry_while_locked(|| init(&conn))?;
     Ok(conn)
 }
 
 /// Open a private in-memory database, used by tests.
 pub fn open_in_memory() -> Result<Connection> {
     let conn = Connection::open_in_memory()?;
-    configure(&conn)?;
-    migrate(&conn)?;
+    init(&conn)?;
     Ok(conn)
 }
 
-fn configure(conn: &Connection) -> Result<()> {
+/// Configure the connection, set up a new database and run migrations.
+fn init(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_secs(5))?;
-    // auto_vacuum only takes effect before the first table is created, so it
-    // is a no-op on existing databases and harmless to repeat.
-    conn.execute_batch(
-        "PRAGMA auto_vacuum = INCREMENTAL;
-         PRAGMA foreign_keys = ON;
-         PRAGMA synchronous = NORMAL;",
-    )?;
-    // WAL lets the CLI read while the daemon writes.
-    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-    Ok(())
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    // Switching the journal mode needs an exclusive lock, so do it only once,
+    // on a new database; WAL is persistent. auto_vacuum only takes effect
+    // before the first table exists, so it is set at the same time.
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        // WAL lets the CLI read while the daemon writes. In-memory test
+        // databases cannot use it.
+        if !mode.eq_ignore_ascii_case("memory") {
+            conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        }
+    }
+    migrate(conn)
+}
+
+/// Retry `f` for a few seconds while another process holds a lock SQLite
+/// does not wait for by itself (such as during the switch to WAL).
+fn retry_while_locked<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match f() {
+            Err(e) if is_locked(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn is_locked(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    })
 }
 
 fn version(conn: &Connection) -> Result<usize> {
