@@ -136,7 +136,8 @@ it is in CI.
 GitHub Actions checks formatting and clippy, runs every test, and builds
 static musl binaries for x86_64 and aarch64 on each push. To release, bump
 `version` in `Cargo.toml`, rename the `Unreleased` changelog section to the
-new version, and push a matching tag:
+new version (keeping an empty `Unreleased` above it), update the compare
+links at the bottom of `CHANGELOG.md`, and push a matching tag:
 
 ```sh
 git tag v0.1.0 && git push origin v0.1.0

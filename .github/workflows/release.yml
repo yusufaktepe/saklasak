@@ -36,6 +36,7 @@ jobs:
         run: |
           # Print the body of the "## [NAME]" section; the heading may carry
           # a leading "v" and a trailing date ("## [0.1.0] - 2026-12-15").
+          # Link definitions ("[0.1.0]: https://...") are left out.
           section() {
             awk -v want="$1" '
               /^## \[/ {
@@ -44,6 +45,7 @@ jobs:
                 found = (name == want || name == "v" want)
                 next
               }
+              /^\[[^]]+\]: / { next }
               found' CHANGELOG.md
           }
           version="${GITHUB_REF_NAME#v}"
