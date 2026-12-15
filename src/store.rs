@@ -700,6 +700,16 @@ impl Store {
         Ok(stored)
     }
 
+    /// Prune every history to the current `history-limit`.
+    pub fn enforce_limit(&self) -> Result<()> {
+        let limit = self.settings()?.history_limit;
+        for (h, _) in self.list_histories()? {
+            let pruned = self.prune(&h, limit)?;
+            self.release_images(&pruned)?;
+        }
+        Ok(())
+    }
+
     /// Recompute text hashes after `ignore-trailing` changes, so duplicate
     /// checks follow the new setting.
     pub fn rehash_text(&self) -> Result<()> {

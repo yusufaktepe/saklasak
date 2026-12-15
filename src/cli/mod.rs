@@ -1,0 +1,515 @@
+//! The `saklasak` command line.
+//!
+//! Commands read and write the database directly and ask the daemon (over
+//! the socket, see [`crate::ipc`]) to update the clipboard when the newest
+//! entry of the active history changes.
+
+mod args;
+mod output;
+
+use std::ffi::OsString;
+use std::io::{self, IsTerminal, Read, Write};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::ipc::{self, Request};
+use crate::model::{Clip, Kind};
+use crate::paths::Paths;
+use crate::settings;
+use crate::store::{self, EntryRef, History, ListQuery, Store, Stored};
+use args::Args;
+use output::Style;
+
+const HELP: &str = include_str!("help.txt");
+
+/// Run the command line; returns the process exit code.
+pub fn run() -> Result<std::process::ExitCode> {
+    let mut parser = lexopt::Parser::from_env();
+    let command = match parser.next()? {
+        None => None,
+        Some(lexopt::Arg::Value(v)) => {
+            Some(v.into_string().map_err(|_| anyhow!("command is not valid UTF-8"))?)
+        }
+        Some(lexopt::Arg::Short('h') | lexopt::Arg::Long("help")) => {
+            print!("{HELP}");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Some(lexopt::Arg::Long("version")) => {
+            println!("saklasak {}", env!("CARGO_PKG_VERSION"));
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Some(other) => return Err(other.unexpected().into()),
+    };
+    let paths = Paths::from_env()?;
+
+    // Commands that do not need the database.
+    match command.as_deref() {
+        Some("help") => {
+            print!("{HELP}");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Some("quit") => {
+            Args::parse(&mut parser, &[], &[])?.expect(0, 0, "quit")?;
+            if ipc::send(&paths.socket, Request::Quit)?.is_none() {
+                bail!("the daemon is not running");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+
+    let ctx = Ctx { store: Store::open(&paths)?, paths };
+    match command {
+        // Bare `saklasak`: list in a terminal, otherwise store piped input.
+        None if io::stdin().is_terminal() => ctx.history(&mut parser)?,
+        None => ctx.add_piped()?,
+        Some(cmd) => ctx.dispatch(&cmd, &mut parser)?,
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// State shared by command handlers.
+struct Ctx {
+    paths: Paths,
+    store: Store,
+}
+
+impl Ctx {
+    fn dispatch(&self, cmd: &str, p: &mut lexopt::Parser) -> Result<()> {
+        if let Some(def) = settings::def(cmd) {
+            return self.setting(def, p);
+        }
+        match cmd {
+            // Browse and paste.
+            "history" => self.history(p),
+            "search" => self.search(p),
+            "select" => self.select(p),
+            "get" => self.get(p),
+            "get-type" => self.get_type(p),
+            "history-size" => {
+                Args::parse(p, &[], &[])?.expect(0, 0, "history-size")?;
+                println!("{}", self.store.count(&self.active()?)?);
+                Ok(())
+            }
+            // Add and edit.
+            "add" => self.add(p),
+            "add-image" => self.add_image(p),
+            "replace" => self.replace(p, Kind::Text),
+            "replace-image" => self.replace(p, Kind::Image),
+            "merge" => self.merge(p),
+            "fav" => self.favourite(p, true),
+            "unfav" => self.favourite(p, false),
+            "delete" => self.delete(p),
+            // Histories.
+            "list-histories" => self.list_histories(p),
+            "get-history" => {
+                Args::parse(p, &[], &[])?.expect(0, 0, "get-history")?;
+                println!("{}", self.active()?.name);
+                Ok(())
+            }
+            "switch-history" => self.switch_history(p),
+            "rename-history" => self.rename_history(p),
+            "backup-item" => self.backup_item(p),
+            "backup-history" => self.backup_history(p),
+            "empty" => self.empty(p),
+            "delete-history" => self.delete_history(p),
+            // Capture.
+            "pause" | "stop" => self.set_paused(p, true),
+            "resume" | "start" => self.set_paused(p, false),
+            "status" => self.status(p),
+            // Settings and maintenance.
+            "settings" => self.list_settings(p),
+            "compact" => self.compact(p),
+            other => bail!("unknown command '{other}'; see saklasak --help"),
+        }
+    }
+
+    // ----- Helpers -----
+
+    fn active(&self) -> Result<History> {
+        self.store.active_history()
+    }
+
+    /// Resolve an ID or position argument in the active history.
+    fn resolve(&self, h: &History, arg: &OsString) -> Result<i64> {
+        let text = arg.to_str().ok_or_else(|| anyhow!("invalid entry argument"))?;
+        self.store.resolve(h, text.parse::<EntryRef>()?)
+    }
+
+    /// Ask the daemon to publish the newest entry. With `warn`, say so when
+    /// no daemon is running.
+    fn sync(&self, warn: bool) -> Result<()> {
+        if ipc::send(&self.paths.socket, Request::Sync)?.is_none() && warn {
+            eprintln!("saklasak: the daemon is not running; the clipboard is unchanged");
+        }
+        Ok(())
+    }
+
+    /// Bring the clipboard in line after entries were removed from `h`:
+    /// publish the new newest entry, or clear the clipboard if none is left.
+    fn after_removal(&self, h: &History, top_before: Option<i64>) -> Result<()> {
+        if h.id != self.active()?.id {
+            return Ok(());
+        }
+        match self.store.top(h)? {
+            None => {
+                ipc::send(&self.paths.socket, Request::Clear)?;
+            }
+            Some(top) if Some(top) != top_before => self.sync(false)?,
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Validate and store new content at the top of the active history,
+    /// publish it and print its ID.
+    fn store_new(&self, clip: Clip) -> Result<()> {
+        let h = self.active()?;
+        let clip = store::prepare(clip, &self.store.settings()?, false)?;
+        let Stored { id, .. } = self.store.add(&h, &clip)?;
+        self.sync(false)?;
+        println!("{id}");
+        Ok(())
+    }
+
+    // ----- Browse and paste -----
+
+    fn list_style(&self, args: &Args) -> Result<Style> {
+        let preview = match args.option("--preview-length") {
+            Some(v) => {
+                let def = settings::def("preview-length").unwrap();
+                settings::normalize(def, v)?.parse().ok()
+            }
+            None => self.store.settings()?.preview_length,
+        };
+        Ok(Style {
+            use_index: args.has("--use-index"),
+            reverse: args.has("--reverse"),
+            raw: args.has("--raw"),
+            zero: args.has("--zero"),
+            full: args.has("--full"),
+            preview,
+        })
+    }
+
+    const LIST_SWITCHES: [&'static str; 6] =
+        ["--favourites", "--use-index", "--reverse", "--raw", "--zero", "--full"];
+
+    fn history(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &Self::LIST_SWITCHES, &["--preview-length"])?;
+        args.expect(0, 0, "history [FLAGS]")?;
+        let style = self.list_style(&args)?;
+        let q = ListQuery {
+            favourites: args.has("--favourites"),
+            preview_chars: style.preview,
+            ..Default::default()
+        };
+        output::print(self.store.list(&self.active()?, &q)?, &style)?;
+        Ok(())
+    }
+
+    fn search(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let mut switches = Self::LIST_SWITCHES.to_vec();
+        switches.push("-i");
+        let args = Args::parse(p, &switches, &["--preview-length"])?;
+        args.expect(1, 1, "search [-i] [FLAGS] TEXT")?;
+        let style = self.list_style(&args)?;
+        let q = ListQuery {
+            favourites: args.has("--favourites"),
+            preview_chars: style.preview,
+            contains: args.text(0)?,
+            ignore_case: args.has("-i"),
+        };
+        output::print(self.store.list(&self.active()?, &q)?, &style)?;
+        Ok(())
+    }
+
+    fn select(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 1, "select ID")?;
+        let h = self.active()?;
+        let id = self.resolve(&h, &args.positional[0])?;
+        self.store.touch(id)?;
+        self.sync(true)
+    }
+
+    fn get(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 1, "get ID")?;
+        let id = self.resolve(&self.active()?, &args.positional[0])?;
+        let mut out = io::stdout().lock();
+        match self.store.content(id)? {
+            Clip::Text(t) => out.write_all(t.as_bytes())?,
+            Clip::Image { data, .. } => out.write_all(&data)?,
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    fn get_type(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 1, "get-type ID")?;
+        let id = self.resolve(&self.active()?, &args.positional[0])?;
+        println!("{}", store::entry_mime(&self.store.entry(id)?));
+        Ok(())
+    }
+
+    // ----- Add and edit -----
+
+    fn add(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(0, 1, "add [TEXT]")?;
+        self.store_new(Clip::Text(text_input(&args, 0)?))
+    }
+
+    /// `saklasak < input`: store text, or an image if the input is one.
+    fn add_piped(&self) -> Result<()> {
+        let data = read_stdin()?;
+        match String::from_utf8(data) {
+            Ok(text) => self.store_new(Clip::Text(text)),
+            Err(e) => self.store_new(store::image_clip(e.into_bytes()).context(
+                "input is neither UTF-8 text nor a supported image",
+            )?),
+        }
+    }
+
+    fn add_image(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(0, 1, "add-image [FILE|-]")?;
+        self.store_new(store::image_clip(file_input(&args, 0)?)?)
+    }
+
+    fn replace(&self, p: &mut lexopt::Parser, kind: Kind) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        let h = self.active()?;
+        let clip = match kind {
+            Kind::Text => {
+                args.expect(1, 2, "replace ID [TEXT]")?;
+                Clip::Text(text_input(&args, 1)?)
+            }
+            Kind::Image => {
+                args.expect(1, 2, "replace-image ID [FILE|-]")?;
+                store::image_clip(file_input(&args, 1)?)?
+            }
+        };
+        let id = self.resolve(&h, &args.positional[0])?;
+        let top_before = self.store.top(&h)?;
+        // Replacements keep trailing whitespace exactly as given.
+        let clip = store::prepare(clip, &self.store.settings()?, true)?;
+        let stored = self.store.replace(&h, id, &clip)?;
+        if stored.duplicate || top_before == Some(id) {
+            self.sync(false)?;
+        }
+        println!("{}", stored.id);
+        Ok(())
+    }
+
+    fn merge(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &["--sep"])?;
+        args.expect(2, usize::MAX, "merge [--sep STR] ID ID...")?;
+        let h = self.active()?;
+        let mut parts = Vec::new();
+        for arg in &args.positional {
+            match self.store.content(self.resolve(&h, arg)?)? {
+                Clip::Text(t) => parts.push(t),
+                Clip::Image { .. } => bail!("cannot merge image entry {}", arg.to_string_lossy()),
+            }
+        }
+        let sep = args.option("--sep").unwrap_or("\n");
+        self.store_new(Clip::Text(parts.join(sep)))
+    }
+
+    fn favourite(&self, p: &mut lexopt::Parser, on: bool) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, usize::MAX, if on { "fav ID..." } else { "unfav ID..." })?;
+        let h = self.active()?;
+        for arg in &args.positional {
+            self.store.set_favourite(self.resolve(&h, arg)?, on)?;
+        }
+        Ok(())
+    }
+
+    fn delete(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, usize::MAX, "delete ID...")?;
+        let h = self.active()?;
+        // Resolve every argument first so positions refer to the same list.
+        let ids = args.positional.iter().map(|a| self.resolve(&h, a)).collect::<Result<Vec<_>>>()?;
+        let top_before = self.store.top(&h)?;
+        self.store.delete(&ids)?;
+        self.after_removal(&h, top_before)
+    }
+
+    // ----- Histories -----
+
+    fn list_histories(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &["--raw"], &[])?;
+        args.expect(0, 0, "list-histories [--raw]")?;
+        let active = self.active()?;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for (h, _) in self.store.list_histories()? {
+            let mark = if h.id == active.id && !args.has("--raw") { " *" } else { "" };
+            writeln!(out, "{}{mark}", h.name)?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    fn switch_history(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 1, "switch-history NAME")?;
+        let h = self.store.ensure_history(&args.text(0)?.unwrap())?;
+        self.store.set_active_history(&h)?;
+        if self.store.top(&h)?.is_some() {
+            self.sync(false)?;
+        }
+        Ok(())
+    }
+
+    fn rename_history(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 2, "rename-history [SRC] DEST")?;
+        let (src, dest) = match args.positional.len() {
+            1 => (self.active()?, args.text(0)?.unwrap()),
+            _ => (self.store.history(&args.text(0)?.unwrap())?, args.text(1)?.unwrap()),
+        };
+        self.store.rename_history(&src, &dest)
+    }
+
+    fn backup_item(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(2, 2, "backup-item ID DEST")?;
+        let h = self.active()?;
+        let id = self.resolve(&h, &args.positional[0])?;
+        let dest = self.store.ensure_history(&args.text(1)?.unwrap())?;
+        let top_before = self.store.top(&h)?;
+        let stored = self.store.copy_entry(id, &dest)?;
+        if dest.id == h.id && self.store.top(&h)? != top_before {
+            self.sync(false)?;
+        }
+        println!("{}", stored.id);
+        Ok(())
+    }
+
+    fn backup_history(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &["--skip-images"], &[])?;
+        args.expect(1, 2, "backup-history [--skip-images] [SRC] DEST")?;
+        let (src, dest) = match args.positional.len() {
+            1 => (self.active()?, args.text(0)?.unwrap()),
+            _ => (self.store.history(&args.text(0)?.unwrap())?, args.text(1)?.unwrap()),
+        };
+        self.store.copy_history(&src, &dest, args.has("--skip-images"))?;
+        Ok(())
+    }
+
+    fn empty(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &["--force"], &[])?;
+        args.expect(0, 0, "empty [--force]")?;
+        let h = self.active()?;
+        let top_before = self.store.top(&h)?;
+        self.store.empty_history(&h, args.has("--force"))?;
+        self.after_removal(&h, top_before)
+    }
+
+    fn delete_history(&self, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &["--force"], &[])?;
+        args.expect(0, 1, "delete-history [--force] [NAME]")?;
+        let active = self.active()?;
+        let h = match args.text(0)? {
+            Some(name) => self.store.history(&name)?,
+            None => active.clone(),
+        };
+        self.store.delete_history(&h, args.has("--force"))?;
+        if h.id == active.id {
+            // Fall back to the default history and publish its newest entry.
+            let default = self.store.history(store::DEFAULT_HISTORY)?;
+            self.store.set_active_history(&default)?;
+            match self.store.top(&default)? {
+                Some(_) => self.sync(false)?,
+                None => drop(ipc::send(&self.paths.socket, Request::Clear)?),
+            }
+        }
+        Ok(())
+    }
+
+    // ----- Capture -----
+
+    fn set_paused(&self, p: &mut lexopt::Parser, paused: bool) -> Result<()> {
+        Args::parse(p, &[], &[])?.expect(0, 0, if paused { "pause" } else { "resume" })?;
+        settings::set_paused(&self.store.conn, paused)
+    }
+
+    fn status(&self, p: &mut lexopt::Parser) -> Result<()> {
+        Args::parse(p, &[], &[])?.expect(0, 0, "status")?;
+        let capture = if settings::is_paused(&self.store.conn)? { "paused" } else { "enabled" };
+        let daemon = match ipc::send(&self.paths.socket, Request::Ping)? {
+            Some(backend) => format!("running ({backend})"),
+            None => "not running".to_string(),
+        };
+        println!("capture: {capture}\ndaemon: {daemon}\nhistory: {}", self.active()?.name);
+        Ok(())
+    }
+
+    // ----- Settings and maintenance -----
+
+    /// `NAME [VALUE]`: print or change one setting.
+    fn setting(&self, def: &settings::Def, p: &mut lexopt::Parser) -> Result<()> {
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(0, 1, &format!("{} [VALUE]", def.name))?;
+        match args.text(0)? {
+            None => println!("{}", settings::display(&self.store.conn, def)?),
+            Some(value) => {
+                settings::set(&self.store.conn, def, &value)?;
+                match def.name {
+                    "ignore-trailing" => self.store.rehash_text()?,
+                    "history-limit" => self.store.enforce_limit()?,
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn list_settings(&self, p: &mut lexopt::Parser) -> Result<()> {
+        Args::parse(p, &[], &[])?.expect(0, 0, "settings")?;
+        for def in settings::DEFS {
+            println!("{:<16} {}", def.name, settings::display(&self.store.conn, def)?);
+        }
+        Ok(())
+    }
+
+    fn compact(&self, p: &mut lexopt::Parser) -> Result<()> {
+        Args::parse(p, &[], &[])?.expect(0, 0, "compact")?;
+        let (files, rows) = self.store.cleanup_orphans()?;
+        crate::db::vacuum(&self.store.conn)?;
+        if files + rows > 0 {
+            eprintln!("removed {files} unused image file(s) and {rows} broken entry(s)");
+        }
+        Ok(())
+    }
+}
+
+fn read_stdin() -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    io::stdin().lock().read_to_end(&mut data).context("cannot read stdin")?;
+    Ok(data)
+}
+
+/// Text from positional argument `i`, or stdin when it is absent.
+fn text_input(args: &Args, i: usize) -> Result<String> {
+    match args.text(i)? {
+        Some(t) => Ok(t),
+        None => String::from_utf8(read_stdin()?)
+            .map_err(|_| anyhow!("input is not valid UTF-8 text; use add-image for images")),
+    }
+}
+
+/// Bytes of the file named by positional argument `i`; stdin when it is
+/// absent or `-`.
+fn file_input(args: &Args, i: usize) -> Result<Vec<u8>> {
+    match args.positional.get(i) {
+        Some(path) if path != "-" => std::fs::read(path)
+            .with_context(|| format!("cannot read {}", path.to_string_lossy())),
+        _ => read_stdin(),
+    }
+}

@@ -19,3 +19,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   trailing whitespace is stripped and ignored in duplicate checks.
 - Images stored as content-addressed files shared between entries, with
   dimensions read from the header only.
+- Command line: browse (`history`, `search`, `get`, `get-type`, `select`,
+  `history-size`), edit (`add`, `add-image`, `replace`, `replace-image`,
+  `merge`, `fav`, `unfav`, `delete`), histories (`list-histories`,
+  `switch-history`, `rename-history`, `backup-item`, `backup-history`,
+  `empty`, `delete-history`), capture state (`pause`, `resume`, `status`),
+  settings and `compact`. Bare `saklasak` lists or stores piped input.
+- Socket protocol through which the CLI asks the daemon to update the
+  clipboard.

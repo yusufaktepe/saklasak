@@ -1,0 +1,85 @@
+saklasak — clipboard history manager for X11 and Wayland
+
+Usage
+  saklasak [COMMAND] [ARGS]
+  saklasak                    List history in a terminal, or add piped input
+  saklasak --help             Show this help (also -h)
+  saklasak --version          Print the version
+
+Browse and paste
+  history [FLAGS]             List IDs and previews, newest first
+  search [-i] [FLAGS] TEXT    Find a substring in stored text; -i ignores case
+  select ID                   Put the entry on the clipboard
+  get ID                      Write the original bytes to stdout
+  get-type ID                 Print the entry's MIME type
+  history-size                Count entries in the active history
+
+  ID accepts a numeric entry ID or a position such as @0 or '#0' (newest).
+
+History flags (also accepted by search)
+  --favourites                Show only favourites
+  --use-index                 Label rows with positions in the full history
+  --reverse                   List oldest first
+  --raw                       Print only previews
+  --zero                      End each row with a NUL byte
+  --full                      Keep line breaks in previews
+  --preview-length N|off      Override the preview-length setting
+
+Add and edit
+  add [TEXT]                  Store text from an argument or stdin
+  add-image [FILE|-]          Store an image from a file or stdin
+  replace ID [TEXT]           Replace an entry with text, kept exactly as given
+  replace-image ID [FILE|-]   Replace an entry with an image
+  merge [--sep STR] ID ID...  Join text entries (newline by default), store
+                              the result and select it
+  fav ID...                   Mark favourites
+  unfav ID...                 Unmark favourites
+  delete ID...                Delete entries, favourites included
+
+  Omit TEXT or FILE to read stdin. Commands that store content print the
+  entry's ID; when the content is already stored, the existing entry moves
+  to the top and is published instead.
+
+Manage histories
+  list-histories [--raw]      List histories (* marks the active one)
+  get-history                 Print the active history name
+  switch-history NAME         Switch to NAME, creating it if needed, and
+                              publish its newest entry
+  rename-history [SRC] DEST   Rename SRC, or the active history. DEST must be
+                              unused. The default history is permanent.
+  backup-item ID DEST         Copy one entry to DEST and print its new or
+                              matching ID. Create DEST if needed.
+  backup-history [--skip-images] [SRC] DEST
+                              Copy SRC, or the active history, to a new DEST
+  empty [--force]             Clear the active history. Use --force to include
+                              favourites.
+  delete-history [--force] [NAME]
+                              Delete NAME, or the active history. Favourites
+                              require --force. The default history is
+                              permanent.
+
+Capture
+  daemon                      Run the clipboard watcher in the foreground
+  pause                       Pause capture (alias: stop)
+  resume                      Resume capture (alias: start)
+  status                      Show capture state, daemon and active history
+  quit                        Stop the daemon
+
+Settings
+  Omit the value to print the current setting.
+
+  settings                    List all settings
+  history-limit [N]           Ordinary entries per history (default 500).
+                              Favourites are exempt.
+  preview-length [N|off]      Text preview length in characters (default 160).
+                              Use off for full text.
+  images-support [on|off]     Allow image capture and input (default on)
+  ignore-trailing [on|off]    Strip trailing whitespace from new text and
+                              ignore it in duplicate checks (default on).
+                              Whitespace-only text is always skipped.
+  max-entry-size [SIZE|off]   Skip larger entries, e.g. 10M (default off)
+
+Maintenance
+  compact                     Remove unused image files and rebuild the
+                              database to reclaim space
+  completions zsh|fish        Print a shell completion script
