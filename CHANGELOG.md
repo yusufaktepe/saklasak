@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-15
+
 ### Added
 - Project scaffold: Cargo manifest, MIT license, README, changelog.
 - SQLite storage with versioned migrations, WAL mode and incremental
@@ -56,3 +58,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   database at the same moment: the journal mode is now switched only on a
   new database, opening retries while another process holds the lock, and
   write transactions start with `BEGIN IMMEDIATE`.
+
+[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.1.0...HEAD
+[v0.1.0]: https://github.com/yusufaktepe/saklasak/releases/tag/v0.1.0
