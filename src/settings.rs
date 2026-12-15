@@ -1,0 +1,211 @@
+//! User settings and persistent daemon state, stored in the `meta` table.
+//!
+//! Settings are read fresh whenever they are needed (a handful of rows), so
+//! a change made by the CLI is picked up by the daemon on its next capture
+//! without any notification.
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::format::{format_size, parse_size};
+
+/// The value type a setting accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A positive integer.
+    Number,
+    /// A positive integer or `off`.
+    NumberOrOff,
+    /// A byte size such as `512K` or `10M`, or `off`.
+    SizeOrOff,
+    /// `on` or `off`.
+    Switch,
+}
+
+/// Static description of one user-visible setting.
+pub struct Def {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub default: &'static str,
+    pub help: &'static str,
+}
+
+/// Every user-visible setting, in display order.
+pub const DEFS: &[Def] = &[
+    Def {
+        name: "history-limit",
+        kind: Kind::Number,
+        default: "500",
+        help: "Ordinary entries per history; favourites are exempt",
+    },
+    Def {
+        name: "preview-length",
+        kind: Kind::NumberOrOff,
+        default: "160",
+        help: "Text preview length in characters, or off for full text",
+    },
+    Def {
+        name: "images-support",
+        kind: Kind::Switch,
+        default: "on",
+        help: "Allow image capture and input",
+    },
+    Def {
+        name: "ignore-trailing",
+        kind: Kind::Switch,
+        default: "on",
+        help: "Strip trailing whitespace and ignore it in duplicate checks",
+    },
+    Def {
+        name: "max-entry-size",
+        kind: Kind::SizeOrOff,
+        default: "off",
+        help: "Skip entries larger than this size",
+    },
+];
+
+/// Look up a setting definition by name.
+pub fn def(name: &str) -> Option<&'static Def> {
+    DEFS.iter().find(|d| d.name == name)
+}
+
+/// Parsed settings with defaults applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub history_limit: u64,
+    pub preview_length: Option<u64>,
+    pub images: bool,
+    pub ignore_trailing: bool,
+    pub max_entry_size: Option<u64>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            history_limit: 500,
+            preview_length: Some(160),
+            images: true,
+            ignore_trailing: true,
+            max_entry_size: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Load all settings; unknown or malformed rows fall back to defaults.
+    pub fn load(conn: &Connection) -> Result<Self> {
+        let mut s = Settings::default();
+        for d in DEFS {
+            let Some(raw) = get_raw(conn, d.name)? else { continue };
+            let Ok(value) = normalize(d, &raw) else { continue };
+            match d.name {
+                "history-limit" => s.history_limit = value.parse().unwrap_or(s.history_limit),
+                "preview-length" => s.preview_length = value.parse().ok(),
+                "images-support" => s.images = value == "on",
+                "ignore-trailing" => s.ignore_trailing = value == "on",
+                "max-entry-size" => s.max_entry_size = parse_size(&value),
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// Validate `input` for setting `d` and return its canonical stored form.
+pub fn normalize(d: &Def, input: &str) -> Result<String> {
+    let input = input.trim();
+    let positive = |s: &str| matches!(s.parse::<u64>(), Ok(n) if n > 0);
+    let value = match d.kind {
+        Kind::Number if positive(input) => input.parse::<u64>()?.to_string(),
+        Kind::NumberOrOff if input == "off" => "off".into(),
+        Kind::NumberOrOff if positive(input) => input.parse::<u64>()?.to_string(),
+        Kind::SizeOrOff if input == "off" => "off".into(),
+        Kind::SizeOrOff => match parse_size(input) {
+            Some(n) if n > 0 => n.to_string(),
+            _ => bail!("{}: expected a size such as 512K or 10M, or off", d.name),
+        },
+        Kind::Switch if input == "on" || input == "off" => input.into(),
+        Kind::Switch => bail!("{}: expected on or off", d.name),
+        Kind::Number => bail!("{}: expected a positive number", d.name),
+        Kind::NumberOrOff => bail!("{}: expected a positive number or off", d.name),
+    };
+    Ok(value)
+}
+
+/// The current value of a setting, formatted for display.
+pub fn display(conn: &Connection, d: &Def) -> Result<String> {
+    let raw = get_raw(conn, d.name)?.and_then(|r| normalize(d, &r).ok());
+    let value = raw.unwrap_or_else(|| d.default.to_string());
+    Ok(match (d.kind, value.parse::<u64>()) {
+        (Kind::SizeOrOff, Ok(n)) => format_size(n),
+        _ => value,
+    })
+}
+
+/// Validate and store a setting.
+pub fn set(conn: &Connection, d: &Def, input: &str) -> Result<()> {
+    let value = normalize(d, input)?;
+    set_raw(conn, d.name, &value)
+}
+
+// --- Raw key/value access, also used for daemon state. ---
+
+/// Key of the active history's ID.
+pub const ACTIVE_HISTORY: &str = "state.active-history";
+/// Key of the capture pause flag (`1` when paused).
+pub const PAUSED: &str = "state.paused";
+
+pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
+}
+
+pub fn set_raw(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// Whether capture is paused.
+pub fn is_paused(conn: &Connection) -> Result<bool> {
+    Ok(get_raw(conn, PAUSED)?.as_deref() == Some("1"))
+}
+
+pub fn set_paused(conn: &Connection, paused: bool) -> Result<()> {
+    set_raw(conn, PAUSED, if paused { "1" } else { "0" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    #[test]
+    fn defaults_and_round_trip() {
+        let conn = db::open_in_memory().unwrap();
+        assert_eq!(Settings::load(&conn).unwrap(), Settings::default());
+
+        set(&conn, def("history-limit").unwrap(), "20").unwrap();
+        set(&conn, def("preview-length").unwrap(), "off").unwrap();
+        set(&conn, def("images-support").unwrap(), "off").unwrap();
+        set(&conn, def("max-entry-size").unwrap(), "2M").unwrap();
+        let s = Settings::load(&conn).unwrap();
+        assert_eq!(s.history_limit, 20);
+        assert_eq!(s.preview_length, None);
+        assert!(!s.images);
+        assert_eq!(s.max_entry_size, Some(2 * 1024 * 1024));
+        assert_eq!(display(&conn, def("max-entry-size").unwrap()).unwrap(), "2.0 MiB");
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(normalize(def("history-limit").unwrap(), "0").is_err());
+        assert!(normalize(def("history-limit").unwrap(), "off").is_err());
+        assert!(normalize(def("images-support").unwrap(), "yes").is_err());
+        assert!(normalize(def("max-entry-size").unwrap(), "lots").is_err());
+    }
+}
