@@ -2,6 +2,8 @@
 name = "saklasak"
 version = "0.1.0"
 edition = "2024"
+# let chains and slice::as_chunks
+rust-version = "1.88"
 description = "Clipboard history manager for X11 and Wayland with a SQLite-backed daemon"
 license = "MIT"
 readme = "README.md"

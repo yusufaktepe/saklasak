@@ -120,6 +120,32 @@ Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself, and
 
 `SAKLASAK_DATA_DIR` and `SAKLASAK_SOCKET` override the default locations.
 
+## Development
+
+```sh
+cargo test
+```
+
+The CLI tests need nothing else. The X11 and Wayland tests start a private
+Xvfb or a headless sway for each test and drive the clipboard with `xclip` or
+`wl-clipboard`; install `xorg-server-xvfb xclip sway wl-clipboard` (Arch) or
+`xvfb xclip sway wl-clipboard` (Debian/Ubuntu) to run them. Tests whose tools
+are missing are skipped, unless `SAKLASAK_REQUIRE_DISPLAY_TESTS=1` is set, as
+it is in CI.
+
+GitHub Actions checks formatting and clippy, runs every test, and builds
+static musl binaries for x86_64 and aarch64 on each push. To release, bump
+`version` in `Cargo.toml`, rename the `Unreleased` changelog section to the
+new version, and push a matching tag:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The release workflow repeats those checks and publishes the binaries,
+completions and service file as `saklasak-<version>-<target>.tar.gz` with
+SHA-256 checksums, using the changelog section as release notes.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

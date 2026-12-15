@@ -46,6 +46,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Integration tests: every CLI command and option, concurrent writers, and
   clipboard scenarios on a private Xvfb server and a headless sway (both
   data-control protocols), including password-manager hints.
+- GitHub Actions: formatting, clippy and the full test suite on every push;
+  static musl builds for x86_64 and aarch64; tagged releases with checksums.
 - Socket protocol through which the CLI asks the daemon to update the
   clipboard.
 
