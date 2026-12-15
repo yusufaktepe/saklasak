@@ -1,0 +1,982 @@
+//! History storage: every read and write of entries and histories.
+//!
+//! [`Store`] wraps the SQLite connection and the image directory. It knows
+//! nothing about clipboards or the daemon; callers decide when to publish.
+//!
+//! Ordering: each entry has a `seq` value, unique within its history, and the
+//! newest entry has the largest. Moving an entry to the top only assigns it a
+//! new `seq`, so its ID never changes.
+
+use std::str::FromStr;
+
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::format::now;
+use crate::images::{self, ImageStore};
+use crate::model::{Clip, EntryInfo, Kind, TEXT_MIME};
+use crate::paths::Paths;
+use crate::settings::{self, Settings};
+
+/// Name of the history that always exists and cannot be renamed or deleted.
+pub const DEFAULT_HISTORY: &str = "default";
+
+/// A named history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    pub id: i64,
+    pub name: String,
+}
+
+/// How the user refers to an entry on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryRef {
+    /// A numeric entry ID.
+    Id(i64),
+    /// A position in the active history: `#0` or `@0` is the newest.
+    Position(u64),
+}
+
+impl FromStr for EntryRef {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let bad = || anyhow!("invalid entry '{s}': expected an ID or a position like '#0' or @0");
+        if let Some(pos) = s.strip_prefix('#').or_else(|| s.strip_prefix('@')) {
+            return pos.parse().map(EntryRef::Position).map_err(|_| bad());
+        }
+        match s.parse::<i64>() {
+            Ok(id) if id > 0 => Ok(EntryRef::Id(id)),
+            _ => Err(bad()),
+        }
+    }
+}
+
+/// Why content was not stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejected {
+    /// Empty or whitespace-only text.
+    Blank,
+    /// Larger than the `max-entry-size` setting.
+    TooLarge,
+    /// An image while `images-support` is off.
+    ImagesDisabled,
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Rejected::Blank => "text is empty or whitespace only",
+            Rejected::TooLarge => "content is larger than max-entry-size",
+            Rejected::ImagesDisabled => "image support is off (see images-support)",
+        })
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// Apply the settings to new content before it is stored.
+///
+/// Blank text is always rejected. With `ignore-trailing` on, trailing
+/// whitespace is stripped unless `preserve_trailing` is set (used by
+/// `replace`, which keeps the text exactly as given).
+pub fn prepare(clip: Clip, s: &Settings, preserve_trailing: bool) -> Result<Clip, Rejected> {
+    let clip = match clip {
+        Clip::Text(t) if t.trim().is_empty() => return Err(Rejected::Blank),
+        Clip::Text(mut t) if s.ignore_trailing && !preserve_trailing => {
+            t.truncate(t.trim_end().len());
+            Clip::Text(t)
+        }
+        Clip::Image { .. } if !s.images => return Err(Rejected::ImagesDisabled),
+        other => other,
+    };
+    match s.max_entry_size {
+        Some(max) if clip.size() as u64 > max => Err(Rejected::TooLarge),
+        _ => Ok(clip),
+    }
+}
+
+/// Result of storing content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stored {
+    pub id: i64,
+    /// True when an existing entry matched and was moved to the top.
+    pub duplicate: bool,
+}
+
+/// Filters for [`Store::list`].
+#[derive(Debug, Clone, Default)]
+pub struct ListQuery {
+    /// Only favourites.
+    pub favourites: bool,
+    /// Characters of text to fetch; `None` fetches the full text.
+    pub preview_chars: Option<u64>,
+    /// Only text entries containing this substring.
+    pub contains: Option<String>,
+    /// Compare `contains` case-insensitively.
+    pub ignore_case: bool,
+}
+
+/// 128-bit content hash used for duplicate detection.
+fn content_hash(clip: &Clip, ignore_trailing: bool) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    match clip {
+        Clip::Text(t) => {
+            let t = if ignore_trailing { t.trim_end() } else { t.as_str() };
+            h.update(b"t").update(t.as_bytes())
+        }
+        Clip::Image { data, .. } => h.update(b"i").update(data),
+    };
+    h.finalize().as_bytes()[..16].try_into().unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Values of the content columns of a row.
+struct Columns<'a> {
+    kind: Kind,
+    text: Option<&'a str>,
+    path: Option<String>,
+    dims: Option<(u32, u32)>,
+}
+
+/// Columns read by [`entry_from_row`]; `?` placeholders are filled by callers.
+const ENTRY_COLUMNS: &str = "id, kind, mime, size, width, height, favourite, created";
+
+fn entry_from_row(r: &Row, position: u64, text: Option<String>) -> rusqlite::Result<EntryInfo> {
+    let dims = match (r.get::<_, Option<u32>>(4)?, r.get::<_, Option<u32>>(5)?) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ => None,
+    };
+    Ok(EntryInfo {
+        id: r.get(0)?,
+        position,
+        kind: Kind::from_i64(r.get(1)?),
+        mime: r.get(2)?,
+        size: r.get::<_, i64>(3)? as u64,
+        dims,
+        favourite: r.get(6)?,
+        created: r.get(7)?,
+        text,
+    })
+}
+
+/// Validate a history name.
+pub fn check_history_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        bail!("history name cannot be empty");
+    }
+    if name.starts_with('-') || name.chars().any(|c| c.is_control() || c == '/') {
+        bail!("invalid history name '{name}': no leading '-', '/' or control characters");
+    }
+    if name.chars().count() > 64 {
+        bail!("history name is longer than 64 characters");
+    }
+    Ok(())
+}
+
+/// The clipboard history database and image directory.
+pub struct Store {
+    pub conn: Connection,
+    pub images: ImageStore,
+}
+
+impl Store {
+    /// Open the store at the configured paths.
+    pub fn open(paths: &Paths) -> Result<Self> {
+        Ok(Self { conn: crate::db::open(&paths.database)?, images: ImageStore::new(&paths.images) })
+    }
+
+    /// An in-memory database with images in `images_dir`; for tests.
+    pub fn open_in_memory(images_dir: &std::path::Path) -> Result<Self> {
+        Ok(Self { conn: crate::db::open_in_memory()?, images: ImageStore::new(images_dir) })
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        Settings::load(&self.conn)
+    }
+
+    // ----- Histories -----
+
+    pub fn history_by_name(&self, name: &str) -> Result<Option<History>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id, name FROM histories WHERE name = ?1", [name], |r| {
+                Ok(History { id: r.get(0)?, name: r.get(1)? })
+            })
+            .optional()?)
+    }
+
+    /// Look up a history, failing if it does not exist.
+    pub fn history(&self, name: &str) -> Result<History> {
+        self.history_by_name(name)?.ok_or_else(|| anyhow!("no history named '{name}'"))
+    }
+
+    /// The active history; falls back to the default history if the stored
+    /// one no longer exists.
+    pub fn active_history(&self) -> Result<History> {
+        let id: Option<i64> =
+            settings::get_raw(&self.conn, settings::ACTIVE_HISTORY)?.and_then(|v| v.parse().ok());
+        if let Some(id) = id {
+            let found = self
+                .conn
+                .query_row("SELECT id, name FROM histories WHERE id = ?1", [id], |r| {
+                    Ok(History { id: r.get(0)?, name: r.get(1)? })
+                })
+                .optional()?;
+            if let Some(h) = found {
+                return Ok(h);
+            }
+        }
+        self.history(DEFAULT_HISTORY)
+    }
+
+    pub fn set_active_history(&self, h: &History) -> Result<()> {
+        settings::set_raw(&self.conn, settings::ACTIVE_HISTORY, &h.id.to_string())
+    }
+
+    pub fn create_history(&self, name: &str) -> Result<History> {
+        check_history_name(name)?;
+        if self.history_by_name(name)?.is_some() {
+            bail!("history '{name}' already exists");
+        }
+        self.conn.execute("INSERT INTO histories (name) VALUES (?1)", [name])?;
+        Ok(History { id: self.conn.last_insert_rowid(), name: name.to_string() })
+    }
+
+    /// Return the history named `name`, creating it if needed.
+    pub fn ensure_history(&self, name: &str) -> Result<History> {
+        match self.history_by_name(name)? {
+            Some(h) => Ok(h),
+            None => self.create_history(name),
+        }
+    }
+
+    /// All histories with their entry counts, sorted by name.
+    pub fn list_histories(&self) -> Result<Vec<(History, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT h.id, h.name, count(e.id) FROM histories h
+             LEFT JOIN entries e ON e.history_id = h.id
+             GROUP BY h.id ORDER BY h.name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((History { id: r.get(0)?, name: r.get(1)? }, r.get::<_, i64>(2)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn rename_history(&self, src: &History, dest: &str) -> Result<()> {
+        if src.name == DEFAULT_HISTORY {
+            bail!("the default history cannot be renamed");
+        }
+        check_history_name(dest)?;
+        if self.history_by_name(dest)?.is_some() {
+            bail!("history '{dest}' already exists");
+        }
+        self.conn.execute("UPDATE histories SET name = ?1 WHERE id = ?2", params![dest, src.id])?;
+        Ok(())
+    }
+
+    /// Delete a history and its entries. Refuses the default history, and a
+    /// history with favourites unless `force` is set.
+    pub fn delete_history(&self, h: &History, force: bool) -> Result<()> {
+        if h.name == DEFAULT_HISTORY {
+            bail!("the default history cannot be deleted");
+        }
+        if !force && self.favourite_count(h)? > 0 {
+            bail!("history '{}' has favourites; use --force to delete it anyway", h.name);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let paths = self.delete_where("history_id = ?1", params![h.id])?;
+        tx.execute("DELETE FROM histories WHERE id = ?1", [h.id])?;
+        tx.commit()?;
+        self.release_images(&paths)
+    }
+
+    /// Copy every entry of `src` into a new history `dest`.
+    pub fn copy_history(&self, src: &History, dest: &str, skip_images: bool) -> Result<History> {
+        let tx = self.conn.unchecked_transaction()?;
+        let new = self.create_history(dest)?;
+        // seq values are only compared within a history, so copying them
+        // keeps the order.
+        tx.execute(
+            "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
+                                  width, height, favourite, created, seq)
+             SELECT ?1, kind, mime, text, path, hash, size, width, height,
+                    favourite, created, seq
+             FROM entries WHERE history_id = ?2 AND (?3 = 0 OR kind = 0)
+             ORDER BY seq",
+            params![new.id, src.id, skip_images],
+        )?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Delete the entries of a history; favourites only with `force`.
+    /// Returns the number of entries deleted.
+    pub fn empty_history(&self, h: &History, force: bool) -> Result<usize> {
+        let paths = self.delete_where(
+            "history_id = ?1 AND (?2 OR favourite = 0)",
+            params![h.id, force],
+        )?;
+        self.release_images(&paths)?;
+        Ok(paths.len())
+    }
+
+    // ----- Entries -----
+
+    fn next_seq(&self, history: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT coalesce(max(seq), 0) + 1 FROM entries WHERE history_id = ?1",
+            [history],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Store prepared content (see [`prepare`]) at the top of `h`.
+    ///
+    /// If an entry with the same content exists, it is moved to the top
+    /// instead; for text its stored bytes are replaced by the new ones, so the
+    /// history reflects exactly what was copied last. Ordinary entries beyond
+    /// `history-limit` are pruned.
+    pub fn add(&self, h: &History, clip: &Clip) -> Result<Stored> {
+        let s = self.settings()?;
+        let hash = content_hash(clip, s.ignore_trailing);
+        let tx = self.conn.unchecked_transaction()?;
+        let seq = self.next_seq(h.id)?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![h.id, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let stored = if let Some(id) = existing {
+            match clip {
+                Clip::Text(t) => tx.execute(
+                    "UPDATE entries SET text = ?1, size = ?2, seq = ?3 WHERE id = ?4",
+                    params![t, t.len() as i64, seq, id],
+                )?,
+                Clip::Image { .. } => {
+                    tx.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, id])?
+                }
+            };
+            Stored { id, duplicate: true }
+        } else {
+            self.insert(h.id, clip, &hash, seq)?;
+            Stored { id: tx.last_insert_rowid(), duplicate: false }
+        };
+        let pruned = self.prune(h, s.history_limit)?;
+        tx.commit()?;
+        self.release_images(&pruned)?;
+        Ok(stored)
+    }
+
+    /// Column values for `clip`. Image bytes are written to disk here, before
+    /// any row refers to them, so a row never points at a missing file.
+    fn columns<'a>(&self, clip: &'a Clip, hash: &[u8; 16]) -> Result<Columns<'a>> {
+        Ok(match clip {
+            Clip::Text(t) => Columns { kind: Kind::Text, text: Some(t), path: None, dims: None },
+            Clip::Image { mime, data } => {
+                let name = format!("{}.{}", hex(hash), images::extension(mime));
+                self.images.save(&name, data)?;
+                let dims = images::inspect(data).map(|i| (i.width, i.height));
+                Columns { kind: Kind::Image, text: None, path: Some(name), dims }
+            }
+        })
+    }
+
+    /// Insert a new row.
+    fn insert(&self, history: i64, clip: &Clip, hash: &[u8; 16], seq: i64) -> Result<()> {
+        let c = self.columns(clip, hash)?;
+        self.conn.execute(
+            "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
+                                  width, height, created, seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                history,
+                c.kind as i64,
+                clip.mime(),
+                c.text,
+                c.path,
+                hash,
+                clip.size() as i64,
+                c.dims.map(|d| d.0),
+                c.dims.map(|d| d.1),
+                now(),
+                seq
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete ordinary entries beyond `limit`; returns their image paths.
+    fn prune(&self, h: &History, limit: u64) -> Result<Vec<Option<String>>> {
+        self.delete_where(
+            "id IN (SELECT id FROM entries WHERE history_id = ?1 AND favourite = 0
+                    ORDER BY seq DESC LIMIT -1 OFFSET ?2)",
+            params![h.id, limit as i64],
+        )
+    }
+
+    /// Delete rows matching `cond`, returning their image paths.
+    fn delete_where(&self, cond: &str, args: impl rusqlite::Params) -> Result<Vec<Option<String>>> {
+        let mut stmt = self.conn.prepare(&format!("DELETE FROM entries WHERE {cond} RETURNING path"))?;
+        let rows = stmt.query_map(args, |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Remove image files that no entry references any more.
+    fn release_images(&self, paths: &[Option<String>]) -> Result<()> {
+        for name in paths.iter().flatten() {
+            let used: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
+                [name],
+                |r| r.get(0),
+            )?;
+            if !used {
+                self.images.remove(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve an [`EntryRef`] to an entry ID in history `h`.
+    pub fn resolve(&self, h: &History, r: EntryRef) -> Result<i64> {
+        let found: Option<i64> = match r {
+            EntryRef::Id(id) => self
+                .conn
+                .query_row(
+                    "SELECT id FROM entries WHERE id = ?1 AND history_id = ?2",
+                    params![id, h.id],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            EntryRef::Position(pos) => self
+                .conn
+                .query_row(
+                    "SELECT id FROM entries WHERE history_id = ?1
+                     ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+                    params![h.id, pos as i64],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
+        found.ok_or_else(|| match r {
+            EntryRef::Id(id) => anyhow!("no entry with ID {id} in history '{}'", h.name),
+            EntryRef::Position(p) => anyhow!("no entry at position #{p} in history '{}'", h.name),
+        })
+    }
+
+    /// Metadata of one entry (without text).
+    pub fn entry(&self, id: i64) -> Result<EntryInfo> {
+        self.conn
+            .query_row(&format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE id = ?1"), [id], |r| {
+                entry_from_row(r, 0, None)
+            })
+            .optional()?
+            .ok_or_else(|| anyhow!("no entry with ID {id}"))
+    }
+
+    /// The full content of an entry.
+    pub fn content(&self, id: i64) -> Result<Clip> {
+        let (kind, mime, text, path): (i64, String, Option<String>, Option<String>) = self
+            .conn
+            .query_row("SELECT kind, mime, text, path FROM entries WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?
+            .ok_or_else(|| anyhow!("no entry with ID {id}"))?;
+        Ok(match Kind::from_i64(kind) {
+            Kind::Text => Clip::Text(text.unwrap_or_default()),
+            Kind::Image => {
+                let path = path.context("image entry without a file")?;
+                Clip::Image { mime, data: self.images.read(&path)? }
+            }
+        })
+    }
+
+    /// The newest entry of `h`.
+    pub fn top(&self, h: &History) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM entries WHERE history_id = ?1 ORDER BY seq DESC LIMIT 1",
+                [h.id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn count(&self, h: &History) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM entries WHERE history_id = ?1",
+            [h.id],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    fn favourite_count(&self, h: &History) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM entries WHERE history_id = ?1 AND favourite = 1",
+            [h.id],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    /// Entries of `h`, newest first, with positions in the full history.
+    pub fn list(&self, h: &History, q: &ListQuery) -> Result<Vec<EntryInfo>> {
+        // A search needs the full text; a plain listing fetches only the
+        // characters the preview shows (+1 so truncation can be detected).
+        let chars: i64 = match (&q.contains, q.preview_chars) {
+            (None, Some(n)) => n as i64 + 1,
+            _ => -1,
+        };
+        let sql = format!(
+            "SELECT {ENTRY_COLUMNS}, pos, txt FROM (
+                 SELECT {ENTRY_COLUMNS},
+                        row_number() OVER (ORDER BY seq DESC) - 1 AS pos,
+                        CASE WHEN ?2 < 0 THEN text ELSE substr(text, 1, ?2) END AS txt
+                 FROM entries WHERE history_id = ?1)
+             WHERE (?3 = 0 OR favourite = 1) AND (?4 = 0 OR kind = 0)
+             ORDER BY pos"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let searching = q.contains.is_some();
+        let rows = stmt.query_map(params![h.id, chars, q.favourites, searching], |r| {
+            entry_from_row(r, r.get::<_, i64>(8)? as u64, r.get(9)?)
+        })?;
+
+        let needle = q.contains.as_ref().map(|n| if q.ignore_case { n.to_lowercase() } else { n.clone() });
+        let mut out = Vec::new();
+        for row in rows {
+            let mut e = row?;
+            if let Some(needle) = &needle {
+                let text = e.text.as_deref().unwrap_or("");
+                let hit = if q.ignore_case {
+                    text.to_lowercase().contains(needle.as_str())
+                } else {
+                    text.contains(needle.as_str())
+                };
+                if !hit {
+                    continue;
+                }
+                // Keep only what the preview needs.
+                if let (Some(t), Some(n)) = (e.text.as_mut(), q.preview_chars) {
+                    if let Some((cut, _)) = t.char_indices().nth(n as usize + 1) {
+                        t.truncate(cut);
+                    }
+                }
+            }
+            out.push(e);
+        }
+        Ok(out)
+    }
+
+    /// Move an entry to the top of its history.
+    pub fn touch(&self, id: i64) -> Result<()> {
+        let history: i64 =
+            self.conn.query_row("SELECT history_id FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+        let seq = self.next_seq(history)?;
+        self.conn.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, id])?;
+        Ok(())
+    }
+
+    pub fn set_favourite(&self, id: i64, favourite: bool) -> Result<()> {
+        self.conn.execute("UPDATE entries SET favourite = ?1 WHERE id = ?2", params![favourite, id])?;
+        Ok(())
+    }
+
+    /// Delete entries by ID, favourites included.
+    pub fn delete(&self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut paths = Vec::new();
+        for id in ids {
+            paths.extend(self.delete_where("id = ?1", [id])?);
+        }
+        tx.commit()?;
+        self.release_images(&paths)
+    }
+
+    /// Replace the content of entry `id` (in history `h`) with prepared
+    /// content. If another entry already holds that content, the replaced
+    /// entry is deleted (passing on its favourite mark) and the match is moved
+    /// to the top instead.
+    pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<Stored> {
+        let s = self.settings()?;
+        let hash = content_hash(clip, s.ignore_trailing);
+        let tx = self.conn.unchecked_transaction()?;
+        let other: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2 AND id != ?3
+                 ORDER BY seq DESC LIMIT 1",
+                params![h.id, hash, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let old_paths;
+        let stored = if let Some(other) = other {
+            let fav: bool = tx.query_row("SELECT favourite FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+            old_paths = self.delete_where("id = ?1", [id])?;
+            let seq = self.next_seq(h.id)?;
+            tx.execute(
+                "UPDATE entries SET seq = ?1, favourite = favourite OR ?2,
+                        text = coalesce(?3, text), size = ?4 WHERE id = ?5",
+                params![
+                    seq,
+                    fav,
+                    match clip { Clip::Text(t) => Some(t.as_str()), _ => None },
+                    clip.size() as i64,
+                    other
+                ],
+            )?;
+            Stored { id: other, duplicate: true }
+        } else {
+            // Rewrite the row in place, keeping its ID, position and mark.
+            old_paths = vec![tx.query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))?];
+            let c = self.columns(clip, &hash)?;
+            tx.execute(
+                "UPDATE entries SET kind = ?1, mime = ?2, text = ?3, path = ?4, hash = ?5,
+                        size = ?6, width = ?7, height = ?8 WHERE id = ?9",
+                params![
+                    c.kind as i64,
+                    clip.mime(),
+                    c.text,
+                    c.path,
+                    hash,
+                    clip.size() as i64,
+                    c.dims.map(|d| d.0),
+                    c.dims.map(|d| d.1),
+                    id
+                ],
+            )?;
+            Stored { id, duplicate: false }
+        };
+        tx.commit()?;
+        self.release_images(&old_paths)?;
+        Ok(stored)
+    }
+
+    /// Copy entry `id` to the top of history `dest`; if `dest` already holds
+    /// the same content, that entry is moved to the top instead.
+    pub fn copy_entry(&self, id: i64, dest: &History) -> Result<Stored> {
+        let s = self.settings()?;
+        let hash: Vec<u8> = self.conn.query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let seq = self.next_seq(dest.id)?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![dest.id, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let stored = match existing {
+            Some(found) => {
+                tx.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, found])?;
+                Stored { id: found, duplicate: true }
+            }
+            None => {
+                // The row copy shares the image file, if any.
+                tx.execute(
+                    "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
+                                          width, height, favourite, created, seq)
+                     SELECT ?1, kind, mime, text, path, hash, size, width, height,
+                            favourite, created, ?2
+                     FROM entries WHERE id = ?3",
+                    params![dest.id, seq, id],
+                )?;
+                Stored { id: tx.last_insert_rowid(), duplicate: false }
+            }
+        };
+        let pruned = self.prune(dest, s.history_limit)?;
+        tx.commit()?;
+        self.release_images(&pruned)?;
+        Ok(stored)
+    }
+
+    /// Recompute text hashes after `ignore-trailing` changes, so duplicate
+    /// checks follow the new setting.
+    pub fn rehash_text(&self) -> Result<()> {
+        let s = self.settings()?;
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut read = tx.prepare("SELECT id, text FROM entries WHERE kind = 0")?;
+            let mut write = tx.prepare("UPDATE entries SET hash = ?1 WHERE id = ?2")?;
+            let mut rows = read.query([])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let text: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+                write.execute(params![content_hash(&Clip::Text(text), s.ignore_trailing), id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete image files no entry references, and entries whose image file
+    /// is missing. Returns (files removed, entries removed).
+    pub fn cleanup_orphans(&self) -> Result<(usize, usize)> {
+        let mut files = 0;
+        for name in self.images.list()? {
+            let used: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
+                [&name],
+                |r| r.get(0),
+            )?;
+            if !used {
+                self.images.remove(&name)?;
+                files += 1;
+            }
+        }
+        let paths: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT DISTINCT path FROM entries WHERE path IS NOT NULL")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut rows = 0;
+        for name in paths.iter().filter(|p| !self.images.path(p).exists()) {
+            rows += self.conn.execute("DELETE FROM entries WHERE path = ?1", [name])?;
+        }
+        Ok((files, rows))
+    }
+}
+
+/// Make an image [`Clip`] from file bytes, detecting the format.
+pub fn image_clip(data: Vec<u8>) -> Result<Clip> {
+    let info = images::inspect(&data).context("input is not a supported image")?;
+    Ok(Clip::Image { mime: info.mime.to_string(), data })
+}
+
+/// MIME type shown by `get-type` for an entry.
+pub fn entry_mime(e: &EntryInfo) -> &str {
+    match e.kind {
+        Kind::Text => TEXT_MIME,
+        Kind::Image => &e.mime,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::images::tests::tiny_png;
+    use crate::settings::{def, set};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A store whose image directory is removed when the test ends.
+    struct TestStore(Store);
+
+    impl std::ops::Deref for TestStore {
+        type Target = Store;
+        fn deref(&self) -> &Store {
+            &self.0
+        }
+    }
+
+    impl Drop for TestStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.images.dir());
+        }
+    }
+
+    fn store() -> TestStore {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir()
+            .join(format!("saklasak-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        TestStore(Store::open_in_memory(&dir).unwrap())
+    }
+
+    fn add_text(s: &Store, h: &History, t: &str) -> Stored {
+        let clip = prepare(Clip::Text(t.into()), &s.settings().unwrap(), false).unwrap();
+        s.add(h, &clip).unwrap()
+    }
+
+    fn ids(s: &Store, h: &History) -> Vec<i64> {
+        s.list(h, &ListQuery::default()).unwrap().iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn parses_entry_refs() {
+        assert_eq!("12".parse::<EntryRef>().unwrap(), EntryRef::Id(12));
+        assert_eq!("#0".parse::<EntryRef>().unwrap(), EntryRef::Position(0));
+        assert_eq!("@3".parse::<EntryRef>().unwrap(), EntryRef::Position(3));
+        assert!("0".parse::<EntryRef>().is_err());
+        assert!("#x".parse::<EntryRef>().is_err());
+    }
+
+    #[test]
+    fn prepare_applies_settings() {
+        let mut st = Settings::default();
+        assert_eq!(prepare(Clip::Text(" \n\t".into()), &st, false), Err(Rejected::Blank));
+        assert_eq!(prepare(Clip::Text("a \n".into()), &st, false), Ok(Clip::Text("a".into())));
+        assert_eq!(prepare(Clip::Text("a \n".into()), &st, true), Ok(Clip::Text("a \n".into())));
+        st.ignore_trailing = false;
+        assert_eq!(prepare(Clip::Text("a \n".into()), &st, false), Ok(Clip::Text("a \n".into())));
+        st.max_entry_size = Some(2);
+        assert_eq!(prepare(Clip::Text("abc".into()), &st, false), Err(Rejected::TooLarge));
+        st.images = false;
+        let img = Clip::Image { mime: "image/png".into(), data: tiny_png() };
+        assert_eq!(prepare(img, &st, false), Err(Rejected::ImagesDisabled));
+    }
+
+    #[test]
+    fn duplicates_move_to_top_and_keep_ids() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let foo = add_text(&s, &h, "foo");
+        let bar = add_text(&s, &h, "bar");
+        assert_eq!(ids(&s, &h), vec![bar.id, foo.id]);
+        let again = add_text(&s, &h, "foo\n");
+        assert_eq!(again, Stored { id: foo.id, duplicate: true });
+        assert_eq!(ids(&s, &h), vec![foo.id, bar.id]);
+    }
+
+    #[test]
+    fn trailing_whitespace_counts_when_setting_is_off() {
+        let s = store();
+        set(&s.conn, def("ignore-trailing").unwrap(), "off").unwrap();
+        let h = s.active_history().unwrap();
+        let a = add_text(&s, &h, "foo");
+        let b = add_text(&s, &h, "foo\n");
+        assert_ne!(a.id, b.id);
+        // Turning it back on rehashes, after which "foo  " matches the newest.
+        set(&s.conn, def("ignore-trailing").unwrap(), "on").unwrap();
+        s.rehash_text().unwrap();
+        assert_eq!(add_text(&s, &h, "foo  ").id, b.id);
+        assert_eq!(s.content(b.id).unwrap(), Clip::Text("foo".into()));
+    }
+
+    #[test]
+    fn prunes_but_spares_favourites() {
+        let s = store();
+        set(&s.conn, def("history-limit").unwrap(), "2").unwrap();
+        let h = s.active_history().unwrap();
+        let fav = add_text(&s, &h, "keep");
+        s.set_favourite(fav.id, true).unwrap();
+        let a = add_text(&s, &h, "a");
+        let b = add_text(&s, &h, "b");
+        let c = add_text(&s, &h, "c");
+        assert_eq!(ids(&s, &h), vec![c.id, b.id, fav.id]);
+        assert!(s.entry(a.id).is_err());
+    }
+
+    #[test]
+    fn resolves_positions() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let a = add_text(&s, &h, "a");
+        let b = add_text(&s, &h, "b");
+        assert_eq!(s.resolve(&h, EntryRef::Position(0)).unwrap(), b.id);
+        assert_eq!(s.resolve(&h, EntryRef::Position(1)).unwrap(), a.id);
+        assert_eq!(s.resolve(&h, EntryRef::Id(a.id)).unwrap(), a.id);
+        assert!(s.resolve(&h, EntryRef::Position(2)).is_err());
+        let other = s.create_history("other").unwrap();
+        assert!(s.resolve(&other, EntryRef::Id(a.id)).is_err());
+    }
+
+    #[test]
+    fn images_share_files_and_are_released() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let img = prepare(image_clip(tiny_png()).unwrap(), &s.settings().unwrap(), false).unwrap();
+        let first = s.add(&h, &img).unwrap();
+        assert_eq!(s.add(&h, &img).unwrap(), Stored { id: first.id, duplicate: true });
+        assert_eq!(s.images.list().unwrap().len(), 1);
+        let e = s.entry(first.id).unwrap();
+        assert_eq!((e.kind, e.dims), (Kind::Image, Some((2, 3))));
+
+        let copy = s.copy_history(&h, "backup", false).unwrap();
+        s.delete(&[first.id]).unwrap();
+        assert_eq!(s.images.list().unwrap().len(), 1, "still used by the copy");
+        assert_eq!(s.content(s.top(&copy).unwrap().unwrap()).unwrap(), img);
+        s.delete_history(&copy, false).unwrap();
+        assert!(s.images.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn replace_in_place_and_onto_duplicate() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let a = add_text(&s, &h, "a");
+        let b = add_text(&s, &h, "b");
+        s.set_favourite(a.id, true).unwrap();
+
+        // In place: same ID and position; trailing whitespace is preserved.
+        let r = s.replace(&h, a.id, &Clip::Text("A \n".into())).unwrap();
+        assert_eq!(r, Stored { id: a.id, duplicate: false });
+        assert_eq!(ids(&s, &h), vec![b.id, a.id]);
+        assert_eq!(s.content(a.id).unwrap(), Clip::Text("A \n".into()));
+
+        // Onto another entry's content: the match wins and inherits the mark.
+        let r = s.replace(&h, a.id, &Clip::Text("b".into())).unwrap();
+        assert_eq!(r, Stored { id: b.id, duplicate: true });
+        assert_eq!(ids(&s, &h), vec![b.id]);
+        assert!(s.entry(b.id).unwrap().favourite);
+    }
+
+    #[test]
+    fn lists_previews_and_searches() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        add_text(&s, &h, "Hello world");
+        add_text(&s, &h, "other");
+        let q = ListQuery { preview_chars: Some(3), ..Default::default() };
+        let rows = s.list(&h, &q).unwrap();
+        assert_eq!(rows[1].text.as_deref(), Some("Hell"));
+        assert_eq!(rows[1].position, 1);
+
+        let q = ListQuery { contains: Some("WORLD".into()), ignore_case: true, ..Default::default() };
+        assert_eq!(s.list(&h, &q).unwrap().len(), 1);
+        let q = ListQuery { contains: Some("WORLD".into()), ..Default::default() };
+        assert!(s.list(&h, &q).unwrap().is_empty());
+    }
+
+    #[test]
+    fn manages_histories() {
+        let s = store();
+        let default = s.active_history().unwrap();
+        assert!(s.rename_history(&default, "x").is_err());
+        assert!(s.delete_history(&default, true).is_err());
+
+        let work = s.create_history("work").unwrap();
+        let e = add_text(&s, &work, "w");
+        s.set_favourite(e.id, true).unwrap();
+        s.set_active_history(&work).unwrap();
+        s.rename_history(&work, "job").unwrap();
+        assert_eq!(s.active_history().unwrap().name, "job");
+
+        assert_eq!(s.empty_history(&work, false).unwrap(), 0);
+        assert!(s.delete_history(&work, false).is_err());
+        s.delete_history(&work, true).unwrap();
+        assert_eq!(s.active_history().unwrap(), default);
+    }
+
+    #[test]
+    fn copies_entries_between_histories() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let a = add_text(&s, &h, "a");
+        let dest = s.ensure_history("dest").unwrap();
+        let first = s.copy_entry(a.id, &dest).unwrap();
+        assert!(!first.duplicate);
+        assert_ne!(first.id, a.id);
+        assert_eq!(s.copy_entry(a.id, &dest).unwrap(), Stored { id: first.id, duplicate: true });
+    }
+
+    #[test]
+    fn cleans_up_orphans() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        s.images.save("stray.png", b"x").unwrap();
+        let img = s.add(&h, &image_clip(tiny_png()).unwrap()).unwrap();
+        let name = s.images.list().unwrap().into_iter().find(|n| n != "stray.png").unwrap();
+        s.images.remove(&name).unwrap();
+        assert_eq!(s.cleanup_orphans().unwrap(), (1, 1));
+        assert!(s.entry(img.id).is_err());
+    }
+}

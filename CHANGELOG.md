@@ -12,3 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Settings stored in the database: `history-limit`, `preview-length`,
   `images-support`, `ignore-trailing`, `max-entry-size`.
 - Formatting helpers for sizes, local timestamps and previews.
+- History store: add with duplicate detection (matching entries move to the
+  top and keep their ID), history-limit pruning that spares favourites,
+  positions (`#0`/`@0`), replace, copy between histories, search.
+- Text normalization: blank text is always skipped; with `ignore-trailing`
+  trailing whitespace is stripped and ignored in duplicate checks.
+- Images stored as content-addressed files shared between entries, with
+  dimensions read from the header only.

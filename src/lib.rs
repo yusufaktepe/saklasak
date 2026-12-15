@@ -4,5 +4,8 @@
 
 pub mod db;
 pub mod format;
+pub mod images;
+pub mod model;
 pub mod paths;
 pub mod settings;
+pub mod store;
