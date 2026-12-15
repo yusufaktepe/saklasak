@@ -1,0 +1,112 @@
+#compdef saklasak
+# zsh completion for saklasak.
+# Install: put this file in a directory on $fpath, or run
+#   saklasak completions zsh > "${fpath[1]}/_saklasak"
+
+# Entry IDs, newest first, described by their previews.
+# Extra arguments (e.g. --favourites) are passed to `saklasak history`.
+_saklasak_entries() {
+  local -a entries
+  local line
+  for line in "${(@f)$(_call_program entries saklasak history --preview-length 60 "$@" 2>/dev/null)}"; do
+    [[ -n $line ]] && entries+=("${line%%: *}:${line#*: }")
+  done
+  _describe -V -t entries 'entry' entries
+}
+
+_saklasak_histories() {
+  local -a histories
+  histories=("${(@f)$(_call_program histories saklasak list-histories --raw 2>/dev/null)}")
+  _describe -t histories 'history' histories
+}
+
+_saklasak() {
+  local -a commands list_flags
+  commands=(
+    'history:list IDs and previews, newest first'
+    'search:find a substring in stored text'
+    'select:put an entry on the clipboard'
+    'get:write the original bytes to stdout'
+    'get-type:print the MIME type of an entry'
+    'history-size:count entries in the active history'
+    'add:store text from an argument or stdin'
+    'add-image:store an image from a file or stdin'
+    'replace:replace an entry with text'
+    'replace-image:replace an entry with an image'
+    'merge:join text entries, store and select the result'
+    'fav:mark favourites'
+    'unfav:unmark favourites'
+    'delete:delete entries'
+    'list-histories:list histories'
+    'get-history:print the active history name'
+    'switch-history:switch to a history, creating it if needed'
+    'rename-history:rename a history'
+    'backup-item:copy an entry to another history'
+    'backup-history:copy a history to a new one'
+    'empty:clear the active history'
+    'delete-history:delete a history'
+    'daemon:run the clipboard watcher in the foreground'
+    'pause:pause capture'
+    'resume:resume capture'
+    'status:show capture state, daemon and active history'
+    'quit:stop the daemon'
+    'settings:list all settings'
+    'history-limit:print or set entries kept per history'
+    'preview-length:print or set the preview length'
+    'images-support:print or set image capture'
+    'ignore-trailing:print or set trailing whitespace handling'
+    'max-entry-size:print or set the largest entry stored'
+    'compact:remove unused files and rebuild the database'
+    'completions:print a shell completion script'
+    'help:show help'
+  )
+  list_flags=(
+    '--favourites[show only favourites]'
+    '--use-index[label rows with positions]'
+    '--reverse[list oldest first]'
+    '--raw[print only previews]'
+    '--zero[end rows with NUL]'
+    '--full[keep line breaks in previews]'
+    '--preview-length[override preview length]:length:(off 40 80 160 320)'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -V -t commands 'saklasak command' commands
+    _arguments '(- *)'{-h,--help}'[show help]' '(- *)--version[print the version]'
+    return
+  fi
+
+  local cmd=$words[2]
+  curcontext="${curcontext%:*:*}:saklasak-$cmd:"
+  shift words
+  (( CURRENT-- ))
+
+  case $cmd in
+    history) _arguments -s $list_flags ;;
+    search) _arguments -s $list_flags '-i[ignore case]' ':text:' ;;
+    select|get|get-type) _arguments ':entry:_saklasak_entries' ;;
+    add) _arguments ':text:' ;;
+    add-image) _arguments ':image file:_files' ;;
+    replace) _arguments ':entry:_saklasak_entries' ':text:' ;;
+    replace-image) _arguments ':entry:_saklasak_entries' ':image file:_files' ;;
+    merge) _arguments '--sep[separator]:separator:' '*:entry:_saklasak_entries' ;;
+    fav|delete) _arguments '*:entry:_saklasak_entries' ;;
+    unfav) _arguments '*:favourite:_saklasak_entries --favourites' ;;
+    list-histories) _arguments '--raw[names only, without the active mark]' ;;
+    switch-history) _arguments ':history:_saklasak_histories' ;;
+    rename-history) _arguments ':history:_saklasak_histories' '::new name:' ;;
+    backup-item) _arguments ':entry:_saklasak_entries' ':destination history:_saklasak_histories' ;;
+    backup-history)
+      _arguments '--skip-images[do not copy images]' ':history:_saklasak_histories' '::new history name:' ;;
+    empty) _arguments '--force[include favourites]' ;;
+    delete-history) _arguments '--force[delete even with favourites]' ':history:_saklasak_histories' ;;
+    daemon) _arguments '(-v --verbose)'{-v,--verbose}'[log captures and skipped content]' ;;
+    history-limit) _arguments ':entries per history:(100 250 500 1000)' ;;
+    preview-length) _arguments ':characters:(off 80 160 320)' ;;
+    images-support|ignore-trailing) _arguments ':value:(on off)' ;;
+    max-entry-size) _arguments ':size:(off 1M 10M 50M)' ;;
+    completions) _arguments ':shell:(zsh fish)' ;;
+  esac
+}
+
+_saklasak "$@"

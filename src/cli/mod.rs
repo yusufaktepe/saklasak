@@ -61,6 +61,17 @@ pub fn run() -> Result<std::process::ExitCode> {
             }
             return Ok(std::process::ExitCode::SUCCESS);
         }
+        Some("completions") => {
+            let args = Args::parse(&mut parser, &[], &[])?;
+            args.expect(1, 1, "completions zsh|fish")?;
+            let script = match args.text(0)?.as_deref() {
+                Some("zsh") => include_str!("../../completions/_saklasak"),
+                Some("fish") => include_str!("../../completions/saklasak.fish"),
+                _ => bail!("usage: saklasak completions zsh|fish"),
+            };
+            print!("{script}");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         _ => {}
     }
 

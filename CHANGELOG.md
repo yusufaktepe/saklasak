@@ -36,5 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   wlr-data-control-unstable-v1; X11 is used when neither is available.
 - Sensitive content marked with `x-kde-passwordManagerHint: secret` or
   `application/x-nspasteboard-concealed-type` is neither stored nor owned.
+- zsh and fish completions for commands, flags, entry IDs (with previews),
+  history names and setting values; `saklasak completions zsh|fish` prints
+  them.
 - Socket protocol through which the CLI asks the daemon to update the
   clipboard.
