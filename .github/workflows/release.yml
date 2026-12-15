@@ -34,12 +34,25 @@ jobs:
           merge-multiple: true
       - name: Extract release notes from the changelog
         run: |
+          # Print the body of the "## [NAME]" section; the heading may carry
+          # a leading "v" and a trailing date ("## [0.1.0] - 2026-12-15").
           section() {
-            awk -v h="## [$1]" 'index($0, h) == 1 { found = 1; next } /^## \[/ && found { exit } found' CHANGELOG.md
+            awk -v want="$1" '
+              /^## \[/ {
+                if (found) exit
+                name = substr($0, 5); sub(/\].*/, "", name)
+                found = (name == want || name == "v" want)
+                next
+              }
+              found' CHANGELOG.md
           }
-          # The section for this version, or Unreleased if there is none yet.
-          section "${GITHUB_REF_NAME#v}" > notes.md
-          [ -s notes.md ] || section Unreleased > notes.md
+          version="${GITHUB_REF_NAME#v}"
+          section "$version" > notes.md
+          grep -q '[^[:space:]]' notes.md || section Unreleased > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version (or Unreleased)"
+            exit 1
+          fi
           cat notes.md
       - name: Create the release
         env:
