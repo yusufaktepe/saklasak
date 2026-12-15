@@ -34,7 +34,9 @@ pub fn parse_size(input: &str) -> Option<u64> {
 
 /// Format a unix timestamp in local time as `YYYY-MM-DD HH:MM:SS`.
 pub fn format_local_time(unix: i64) -> String {
-    let t = unix as libc::time_t;
+    // `as _` takes the type from localtime_r's signature; naming
+    // `libc::time_t` triggers a deprecation warning on musl targets.
+    let t = unix as _;
     // SAFETY: `tm` is plain data; localtime_r only writes into it and returns
     // null on failure, which we check.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
