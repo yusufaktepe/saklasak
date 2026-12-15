@@ -39,5 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - zsh and fish completions for commands, flags, entry IDs (with previews),
   history names and setting values; `saklasak completions zsh|fish` prints
   them.
+- systemd user unit in `contrib/` and a README covering installation,
+  usage, settings and design.
 - Socket protocol through which the CLI asks the daemon to update the
   clipboard.
