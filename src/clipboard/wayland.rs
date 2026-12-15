@@ -165,6 +165,14 @@ impl Wayland {
         queue.roundtrip(&mut state)?;
 
         let seat = state.seat.clone().context("the compositor has no seat")?;
+        // SAKLASAK_WAYLAND_PROTOCOL=ext|wlr restricts the choice, for
+        // compositors with a broken implementation of one of them.
+        match std::env::var("SAKLASAK_WAYLAND_PROTOCOL").as_deref() {
+            Ok("ext") => state.wlr_manager = None,
+            Ok("wlr") => state.ext_manager = None,
+            Ok(other) => bail!("unknown SAKLASAK_WAYLAND_PROTOCOL '{other}' (use ext or wlr)"),
+            Err(_) => {}
+        }
         let (control, protocol): (Box<dyn ControlOps>, _) =
             if let Some((name, version)) = state.ext_manager {
                 let m = registry.bind(name, version.min(1), &qh, ());
@@ -179,7 +187,7 @@ impl Wayland {
                     "wayland, wlr-data-control",
                 )
             } else {
-                bail!("the compositor supports neither ext-data-control nor wlr-data-control");
+                bail!("the compositor does not support ext-data-control or wlr-data-control");
             };
         state.control = Some(control);
         // Receive the current selection, sent when the device is created.

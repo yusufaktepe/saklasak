@@ -95,7 +95,8 @@ Whitespace-only text is never stored.
 | KDE Plasma, Sway, Hyprland, niri, COSMIC, other wlroots-based compositors | `ext-data-control-v1`, or `wlr-data-control-unstable-v1` as a fallback |
 | Compositors without data control (historically GNOME) | Falls back to X11 through XWayland when `DISPLAY` is set; only what XWayland sees is captured |
 
-Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself.
+Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself, and
+`SAKLASAK_WAYLAND_PROTOCOL=ext` or `wlr` to choose the data-control protocol.
 
 ## How it works
 
