@@ -122,7 +122,11 @@ fn content_hash(clip: &Clip, ignore_trailing: bool) -> [u8; 16] {
     let mut h = blake3::Hasher::new();
     match clip {
         Clip::Text(t) => {
-            let t = if ignore_trailing { t.trim_end() } else { t.as_str() };
+            let t = if ignore_trailing {
+                t.trim_end()
+            } else {
+                t.as_str()
+            };
             h.update(b"t").update(t.as_bytes())
         }
         Clip::Image { data, .. } => h.update(b"i").update(data),
@@ -186,12 +190,18 @@ pub struct Store {
 impl Store {
     /// Open the store at the configured paths.
     pub fn open(paths: &Paths) -> Result<Self> {
-        Ok(Self { conn: crate::db::open(&paths.database)?, images: ImageStore::new(&paths.images) })
+        Ok(Self {
+            conn: crate::db::open(&paths.database)?,
+            images: ImageStore::new(&paths.images),
+        })
     }
 
     /// An in-memory database with images in `images_dir`; for tests.
     pub fn open_in_memory(images_dir: &std::path::Path) -> Result<Self> {
-        Ok(Self { conn: crate::db::open_in_memory()?, images: ImageStore::new(images_dir) })
+        Ok(Self {
+            conn: crate::db::open_in_memory()?,
+            images: ImageStore::new(images_dir),
+        })
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -203,15 +213,23 @@ impl Store {
     pub fn history_by_name(&self, name: &str) -> Result<Option<History>> {
         Ok(self
             .conn
-            .query_row("SELECT id, name FROM histories WHERE name = ?1", [name], |r| {
-                Ok(History { id: r.get(0)?, name: r.get(1)? })
-            })
+            .query_row(
+                "SELECT id, name FROM histories WHERE name = ?1",
+                [name],
+                |r| {
+                    Ok(History {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                    })
+                },
+            )
             .optional()?)
     }
 
     /// Look up a history, failing if it does not exist.
     pub fn history(&self, name: &str) -> Result<History> {
-        self.history_by_name(name)?.ok_or_else(|| anyhow!("no history named '{name}'"))
+        self.history_by_name(name)?
+            .ok_or_else(|| anyhow!("no history named '{name}'"))
     }
 
     /// The active history; falls back to the default history if the stored
@@ -223,7 +241,10 @@ impl Store {
             let found = self
                 .conn
                 .query_row("SELECT id, name FROM histories WHERE id = ?1", [id], |r| {
-                    Ok(History { id: r.get(0)?, name: r.get(1)? })
+                    Ok(History {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                    })
                 })
                 .optional()?;
             if let Some(h) = found {
@@ -242,8 +263,12 @@ impl Store {
         if self.history_by_name(name)?.is_some() {
             bail!("history '{name}' already exists");
         }
-        self.conn.execute("INSERT INTO histories (name) VALUES (?1)", [name])?;
-        Ok(History { id: self.conn.last_insert_rowid(), name: name.to_string() })
+        self.conn
+            .execute("INSERT INTO histories (name) VALUES (?1)", [name])?;
+        Ok(History {
+            id: self.conn.last_insert_rowid(),
+            name: name.to_string(),
+        })
     }
 
     /// Return the history named `name`, creating it if needed.
@@ -262,7 +287,13 @@ impl Store {
              GROUP BY h.id ORDER BY h.name",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((History { id: r.get(0)?, name: r.get(1)? }, r.get::<_, i64>(2)? as u64))
+            Ok((
+                History {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                },
+                r.get::<_, i64>(2)? as u64,
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -275,7 +306,10 @@ impl Store {
         if self.history_by_name(dest)?.is_some() {
             bail!("history '{dest}' already exists");
         }
-        self.conn.execute("UPDATE histories SET name = ?1 WHERE id = ?2", params![dest, src.id])?;
+        self.conn.execute(
+            "UPDATE histories SET name = ?1 WHERE id = ?2",
+            params![dest, src.id],
+        )?;
         Ok(())
     }
 
@@ -286,7 +320,10 @@ impl Store {
             bail!("the default history cannot be deleted");
         }
         if !force && self.favourite_count(h)? > 0 {
-            bail!("history '{}' has favourites; use --force to delete it anyway", h.name);
+            bail!(
+                "history '{}' has favourites; use --force to delete it anyway",
+                h.name
+            );
         }
         let tx = self.conn.unchecked_transaction()?;
         let paths = self.delete_where("history_id = ?1", params![h.id])?;
@@ -361,14 +398,21 @@ impl Store {
                     "UPDATE entries SET text = ?1, size = ?2, seq = ?3 WHERE id = ?4",
                     params![t, t.len() as i64, seq, id],
                 )?,
-                Clip::Image { .. } => {
-                    tx.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, id])?
-                }
+                Clip::Image { .. } => tx.execute(
+                    "UPDATE entries SET seq = ?1 WHERE id = ?2",
+                    params![seq, id],
+                )?,
             };
-            Stored { id, duplicate: true }
+            Stored {
+                id,
+                duplicate: true,
+            }
         } else {
             self.insert(h.id, clip, &hash, seq)?;
-            Stored { id: tx.last_insert_rowid(), duplicate: false }
+            Stored {
+                id: tx.last_insert_rowid(),
+                duplicate: false,
+            }
         };
         let pruned = self.prune(h, s.history_limit)?;
         tx.commit()?;
@@ -380,12 +424,22 @@ impl Store {
     /// any row refers to them, so a row never points at a missing file.
     fn columns<'a>(&self, clip: &'a Clip, hash: &[u8; 16]) -> Result<Columns<'a>> {
         Ok(match clip {
-            Clip::Text(t) => Columns { kind: Kind::Text, text: Some(t), path: None, dims: None },
+            Clip::Text(t) => Columns {
+                kind: Kind::Text,
+                text: Some(t),
+                path: None,
+                dims: None,
+            },
             Clip::Image { mime, data } => {
                 let name = format!("{}.{}", hex(hash), images::extension(mime));
                 self.images.save(&name, data)?;
                 let dims = images::inspect(data).map(|i| (i.width, i.height));
-                Columns { kind: Kind::Image, text: None, path: Some(name), dims }
+                Columns {
+                    kind: Kind::Image,
+                    text: None,
+                    path: Some(name),
+                    dims,
+                }
             }
         })
     }
@@ -425,7 +479,9 @@ impl Store {
 
     /// Delete rows matching `cond`, returning their image paths.
     fn delete_where(&self, cond: &str, args: impl rusqlite::Params) -> Result<Vec<Option<String>>> {
-        let mut stmt = self.conn.prepare(&format!("DELETE FROM entries WHERE {cond} RETURNING path"))?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("DELETE FROM entries WHERE {cond} RETURNING path"))?;
         let rows = stmt.query_map(args, |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -475,9 +531,11 @@ impl Store {
     /// Metadata of one entry (without text).
     pub fn entry(&self, id: i64) -> Result<EntryInfo> {
         self.conn
-            .query_row(&format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE id = ?1"), [id], |r| {
-                entry_from_row(r, 0, None)
-            })
+            .query_row(
+                &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE id = ?1"),
+                [id],
+                |r| entry_from_row(r, 0, None),
+            )
             .optional()?
             .ok_or_else(|| anyhow!("no entry with ID {id}"))
     }
@@ -486,16 +544,21 @@ impl Store {
     pub fn content(&self, id: i64) -> Result<Clip> {
         let (kind, mime, text, path): (i64, String, Option<String>, Option<String>) = self
             .conn
-            .query_row("SELECT kind, mime, text, path FROM entries WHERE id = ?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_row(
+                "SELECT kind, mime, text, path FROM entries WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .optional()?
             .ok_or_else(|| anyhow!("no entry with ID {id}"))?;
         Ok(match Kind::from_i64(kind) {
             Kind::Text => Clip::Text(text.unwrap_or_default()),
             Kind::Image => {
                 let path = path.context("image entry without a file")?;
-                Clip::Image { mime, data: self.images.read(&path)? }
+                Clip::Image {
+                    mime,
+                    data: self.images.read(&path)?,
+                }
             }
         })
     }
@@ -551,7 +614,13 @@ impl Store {
             entry_from_row(r, r.get::<_, i64>(8)? as u64, r.get(9)?)
         })?;
 
-        let needle = q.contains.as_ref().map(|n| if q.ignore_case { n.to_lowercase() } else { n.clone() });
+        let needle = q.contains.as_ref().map(|n| {
+            if q.ignore_case {
+                n.to_lowercase()
+            } else {
+                n.clone()
+            }
+        });
         let mut out = Vec::new();
         for row in rows {
             let mut e = row?;
@@ -566,10 +635,10 @@ impl Store {
                     continue;
                 }
                 // Keep only what the preview needs.
-                if let (Some(t), Some(n)) = (e.text.as_mut(), q.preview_chars) {
-                    if let Some((cut, _)) = t.char_indices().nth(n as usize + 1) {
-                        t.truncate(cut);
-                    }
+                if let (Some(t), Some(n)) = (e.text.as_mut(), q.preview_chars)
+                    && let Some((cut, _)) = t.char_indices().nth(n as usize + 1)
+                {
+                    t.truncate(cut);
                 }
             }
             out.push(e);
@@ -580,14 +649,23 @@ impl Store {
     /// Move an entry to the top of its history.
     pub fn touch(&self, id: i64) -> Result<()> {
         let history: i64 =
-            self.conn.query_row("SELECT history_id FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+            self.conn
+                .query_row("SELECT history_id FROM entries WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
         let seq = self.next_seq(history)?;
-        self.conn.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, id])?;
+        self.conn.execute(
+            "UPDATE entries SET seq = ?1 WHERE id = ?2",
+            params![seq, id],
+        )?;
         Ok(())
     }
 
     pub fn set_favourite(&self, id: i64, favourite: bool) -> Result<()> {
-        self.conn.execute("UPDATE entries SET favourite = ?1 WHERE id = ?2", params![favourite, id])?;
+        self.conn.execute(
+            "UPDATE entries SET favourite = ?1 WHERE id = ?2",
+            params![favourite, id],
+        )?;
         Ok(())
     }
 
@@ -620,7 +698,10 @@ impl Store {
             .optional()?;
         let old_paths;
         let stored = if let Some(other) = other {
-            let fav: bool = tx.query_row("SELECT favourite FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+            let fav: bool =
+                tx.query_row("SELECT favourite FROM entries WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
             old_paths = self.delete_where("id = ?1", [id])?;
             let seq = self.next_seq(h.id)?;
             tx.execute(
@@ -629,15 +710,22 @@ impl Store {
                 params![
                     seq,
                     fav,
-                    match clip { Clip::Text(t) => Some(t.as_str()), _ => None },
+                    match clip {
+                        Clip::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    },
                     clip.size() as i64,
                     other
                 ],
             )?;
-            Stored { id: other, duplicate: true }
+            Stored {
+                id: other,
+                duplicate: true,
+            }
         } else {
             // Rewrite the row in place, keeping its ID, position and mark.
-            old_paths = vec![tx.query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))?];
+            old_paths =
+                vec![tx.query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))?];
             let c = self.columns(clip, &hash)?;
             tx.execute(
                 "UPDATE entries SET kind = ?1, mime = ?2, text = ?3, path = ?4, hash = ?5,
@@ -654,7 +742,10 @@ impl Store {
                     id
                 ],
             )?;
-            Stored { id, duplicate: false }
+            Stored {
+                id,
+                duplicate: false,
+            }
         };
         tx.commit()?;
         self.release_images(&old_paths)?;
@@ -665,7 +756,9 @@ impl Store {
     /// the same content, that entry is moved to the top instead.
     pub fn copy_entry(&self, id: i64, dest: &History) -> Result<Stored> {
         let s = self.settings()?;
-        let hash: Vec<u8> = self.conn.query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+        let hash: Vec<u8> =
+            self.conn
+                .query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
         let tx = self.conn.unchecked_transaction()?;
         let seq = self.next_seq(dest.id)?;
         let existing: Option<i64> = tx
@@ -678,8 +771,14 @@ impl Store {
             .optional()?;
         let stored = match existing {
             Some(found) => {
-                tx.execute("UPDATE entries SET seq = ?1 WHERE id = ?2", params![seq, found])?;
-                Stored { id: found, duplicate: true }
+                tx.execute(
+                    "UPDATE entries SET seq = ?1 WHERE id = ?2",
+                    params![seq, found],
+                )?;
+                Stored {
+                    id: found,
+                    duplicate: true,
+                }
             }
             None => {
                 // The row copy shares the image file, if any.
@@ -691,7 +790,10 @@ impl Store {
                      FROM entries WHERE id = ?3",
                     params![dest.id, seq, id],
                 )?;
-                Stored { id: tx.last_insert_rowid(), duplicate: false }
+                Stored {
+                    id: tx.last_insert_rowid(),
+                    duplicate: false,
+                }
             }
         };
         let pruned = self.prune(dest, s.history_limit)?;
@@ -722,7 +824,10 @@ impl Store {
             while let Some(r) = rows.next()? {
                 let id: i64 = r.get(0)?;
                 let text: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-                write.execute(params![content_hash(&Clip::Text(text), s.ignore_trailing), id])?;
+                write.execute(params![
+                    content_hash(&Clip::Text(text), s.ignore_trailing),
+                    id
+                ])?;
             }
         }
         tx.commit()?;
@@ -745,12 +850,17 @@ impl Store {
             }
         }
         let paths: Vec<String> = {
-            let mut stmt = self.conn.prepare("SELECT DISTINCT path FROM entries WHERE path IS NOT NULL")?;
-            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT path FROM entries WHERE path IS NOT NULL")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
         };
         let mut rows = 0;
         for name in paths.iter().filter(|p| !self.images.path(p).exists()) {
-            rows += self.conn.execute("DELETE FROM entries WHERE path = ?1", [name])?;
+            rows += self
+                .conn
+                .execute("DELETE FROM entries WHERE path = ?1", [name])?;
         }
         Ok((files, rows))
     }
@@ -759,7 +869,10 @@ impl Store {
 /// Make an image [`Clip`] from file bytes, detecting the format.
 pub fn image_clip(data: Vec<u8>) -> Result<Clip> {
     let info = images::inspect(&data).context("input is not a supported image")?;
-    Ok(Clip::Image { mime: info.mime.to_string(), data })
+    Ok(Clip::Image {
+        mime: info.mime.to_string(),
+        data,
+    })
 }
 
 /// MIME type shown by `get-type` for an entry.
@@ -795,8 +908,11 @@ mod tests {
 
     fn store() -> TestStore {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir()
-            .join(format!("saklasak-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!(
+            "saklasak-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         TestStore(Store::open_in_memory(&dir).unwrap())
     }
@@ -807,7 +923,11 @@ mod tests {
     }
 
     fn ids(s: &Store, h: &History) -> Vec<i64> {
-        s.list(h, &ListQuery::default()).unwrap().iter().map(|e| e.id).collect()
+        s.list(h, &ListQuery::default())
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect()
     }
 
     #[test]
@@ -822,15 +942,33 @@ mod tests {
     #[test]
     fn prepare_applies_settings() {
         let mut st = Settings::default();
-        assert_eq!(prepare(Clip::Text(" \n\t".into()), &st, false), Err(Rejected::Blank));
-        assert_eq!(prepare(Clip::Text("a \n".into()), &st, false), Ok(Clip::Text("a".into())));
-        assert_eq!(prepare(Clip::Text("a \n".into()), &st, true), Ok(Clip::Text("a \n".into())));
+        assert_eq!(
+            prepare(Clip::Text(" \n\t".into()), &st, false),
+            Err(Rejected::Blank)
+        );
+        assert_eq!(
+            prepare(Clip::Text("a \n".into()), &st, false),
+            Ok(Clip::Text("a".into()))
+        );
+        assert_eq!(
+            prepare(Clip::Text("a \n".into()), &st, true),
+            Ok(Clip::Text("a \n".into()))
+        );
         st.ignore_trailing = false;
-        assert_eq!(prepare(Clip::Text("a \n".into()), &st, false), Ok(Clip::Text("a \n".into())));
+        assert_eq!(
+            prepare(Clip::Text("a \n".into()), &st, false),
+            Ok(Clip::Text("a \n".into()))
+        );
         st.max_entry_size = Some(2);
-        assert_eq!(prepare(Clip::Text("abc".into()), &st, false), Err(Rejected::TooLarge));
+        assert_eq!(
+            prepare(Clip::Text("abc".into()), &st, false),
+            Err(Rejected::TooLarge)
+        );
         st.images = false;
-        let img = Clip::Image { mime: "image/png".into(), data: tiny_png() };
+        let img = Clip::Image {
+            mime: "image/png".into(),
+            data: tiny_png(),
+        };
         assert_eq!(prepare(img, &st, false), Err(Rejected::ImagesDisabled));
     }
 
@@ -842,7 +980,13 @@ mod tests {
         let bar = add_text(&s, &h, "bar");
         assert_eq!(ids(&s, &h), vec![bar.id, foo.id]);
         let again = add_text(&s, &h, "foo\n");
-        assert_eq!(again, Stored { id: foo.id, duplicate: true });
+        assert_eq!(
+            again,
+            Stored {
+                id: foo.id,
+                duplicate: true
+            }
+        );
         assert_eq!(ids(&s, &h), vec![foo.id, bar.id]);
     }
 
@@ -893,9 +1037,20 @@ mod tests {
     fn images_share_files_and_are_released() {
         let s = store();
         let h = s.active_history().unwrap();
-        let img = prepare(image_clip(tiny_png()).unwrap(), &s.settings().unwrap(), false).unwrap();
+        let img = prepare(
+            image_clip(tiny_png()).unwrap(),
+            &s.settings().unwrap(),
+            false,
+        )
+        .unwrap();
         let first = s.add(&h, &img).unwrap();
-        assert_eq!(s.add(&h, &img).unwrap(), Stored { id: first.id, duplicate: true });
+        assert_eq!(
+            s.add(&h, &img).unwrap(),
+            Stored {
+                id: first.id,
+                duplicate: true
+            }
+        );
         assert_eq!(s.images.list().unwrap().len(), 1);
         let e = s.entry(first.id).unwrap();
         assert_eq!((e.kind, e.dims), (Kind::Image, Some((2, 3))));
@@ -918,13 +1073,25 @@ mod tests {
 
         // In place: same ID and position; trailing whitespace is preserved.
         let r = s.replace(&h, a.id, &Clip::Text("A \n".into())).unwrap();
-        assert_eq!(r, Stored { id: a.id, duplicate: false });
+        assert_eq!(
+            r,
+            Stored {
+                id: a.id,
+                duplicate: false
+            }
+        );
         assert_eq!(ids(&s, &h), vec![b.id, a.id]);
         assert_eq!(s.content(a.id).unwrap(), Clip::Text("A \n".into()));
 
         // Onto another entry's content: the match wins and inherits the mark.
         let r = s.replace(&h, a.id, &Clip::Text("b".into())).unwrap();
-        assert_eq!(r, Stored { id: b.id, duplicate: true });
+        assert_eq!(
+            r,
+            Stored {
+                id: b.id,
+                duplicate: true
+            }
+        );
         assert_eq!(ids(&s, &h), vec![b.id]);
         assert!(s.entry(b.id).unwrap().favourite);
     }
@@ -935,14 +1102,24 @@ mod tests {
         let h = s.active_history().unwrap();
         add_text(&s, &h, "Hello world");
         add_text(&s, &h, "other");
-        let q = ListQuery { preview_chars: Some(3), ..Default::default() };
+        let q = ListQuery {
+            preview_chars: Some(3),
+            ..Default::default()
+        };
         let rows = s.list(&h, &q).unwrap();
         assert_eq!(rows[1].text.as_deref(), Some("Hell"));
         assert_eq!(rows[1].position, 1);
 
-        let q = ListQuery { contains: Some("WORLD".into()), ignore_case: true, ..Default::default() };
+        let q = ListQuery {
+            contains: Some("WORLD".into()),
+            ignore_case: true,
+            ..Default::default()
+        };
         assert_eq!(s.list(&h, &q).unwrap().len(), 1);
-        let q = ListQuery { contains: Some("WORLD".into()), ..Default::default() };
+        let q = ListQuery {
+            contains: Some("WORLD".into()),
+            ..Default::default()
+        };
         assert!(s.list(&h, &q).unwrap().is_empty());
     }
 
@@ -975,7 +1152,13 @@ mod tests {
         let first = s.copy_entry(a.id, &dest).unwrap();
         assert!(!first.duplicate);
         assert_ne!(first.id, a.id);
-        assert_eq!(s.copy_entry(a.id, &dest).unwrap(), Stored { id: first.id, duplicate: true });
+        assert_eq!(
+            s.copy_entry(a.id, &dest).unwrap(),
+            Stored {
+                id: first.id,
+                duplicate: true
+            }
+        );
     }
 
     #[test]
@@ -984,7 +1167,13 @@ mod tests {
         let h = s.active_history().unwrap();
         s.images.save("stray.png", b"x").unwrap();
         let img = s.add(&h, &image_clip(tiny_png()).unwrap()).unwrap();
-        let name = s.images.list().unwrap().into_iter().find(|n| n != "stray.png").unwrap();
+        let name = s
+            .images
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|n| n != "stray.png")
+            .unwrap();
         s.images.remove(&name).unwrap();
         assert_eq!(s.cleanup_orphans().unwrap(), (1, 1));
         assert!(s.entry(img.id).is_err());

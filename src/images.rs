@@ -37,7 +37,11 @@ pub fn inspect(data: &[u8]) -> Option<ImageInfo> {
         _ => return None,
     };
     let size = imagesize::blob_size(data).ok()?;
-    Some(ImageInfo { mime, width: size.width as u32, height: size.height as u32 })
+    Some(ImageInfo {
+        mime,
+        width: size.width as u32,
+        height: size.height as u32,
+    })
 }
 
 /// File extension for an image MIME type.
@@ -46,7 +50,10 @@ pub fn extension(mime: &str) -> &str {
         "image/jpeg" => "jpg",
         "image/svg+xml" => "svg",
         "image/x-icon" => "ico",
-        other => other.strip_prefix("image/").filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("img"),
+        other => other
+            .strip_prefix("image/")
+            .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("img"),
     }
 }
 
@@ -85,11 +92,11 @@ impl ImageStore {
             f.sync_data()?;
             fs::rename(&tmp, &path)
         };
-        write().map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            e
-        })
-        .with_context(|| format!("cannot write image {}", path.display()))
+        write()
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })
+            .with_context(|| format!("cannot write image {}", path.display()))
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
@@ -134,7 +141,14 @@ pub(crate) mod tests {
     #[test]
     fn inspects_png() {
         let info = inspect(&tiny_png()).unwrap();
-        assert_eq!(info, ImageInfo { mime: "image/png", width: 2, height: 3 });
+        assert_eq!(
+            info,
+            ImageInfo {
+                mime: "image/png",
+                width: 2,
+                height: 3
+            }
+        );
         assert!(inspect(b"hello").is_none());
         assert_eq!(extension("image/jpeg"), "jpg");
         assert_eq!(extension("image/png"), "png");

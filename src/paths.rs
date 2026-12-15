@@ -37,7 +37,12 @@ impl Paths {
         let images = data_dir.join("images");
         std::fs::create_dir_all(&images)
             .with_context(|| format!("cannot create {}", images.display()))?;
-        Ok(Self { database: data_dir.join("saklasak.db"), images, socket, data_dir })
+        Ok(Self {
+            database: data_dir.join("saklasak.db"),
+            images,
+            socket,
+            data_dir,
+        })
     }
 }
 

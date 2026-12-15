@@ -97,7 +97,8 @@ fn migrate(conn: &Connection) -> Result<()> {
             anyhow::bail!("database schema v{current} is newer than this saklasak supports");
         }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
-            conn.execute_batch(sql).with_context(|| format!("migration to v{}", i + 1))?;
+            conn.execute_batch(sql)
+                .with_context(|| format!("migration to v{}", i + 1))?;
         }
         conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
         Ok(())
@@ -138,8 +139,9 @@ mod tests {
     fn migrates_and_creates_default_history() {
         let conn = open_in_memory().unwrap();
         assert_eq!(version(&conn).unwrap(), MIGRATIONS.len());
-        let name: String =
-            conn.query_row("SELECT name FROM histories", [], |r| r.get(0)).unwrap();
+        let name: String = conn
+            .query_row("SELECT name FROM histories", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(name, "default");
         // Running again is a no-op.
         migrate(&conn).unwrap();

@@ -85,10 +85,8 @@ impl Dispatch<Device, ()> for State {
             }
             device::Event::Selection { id } => state.on_selection(id.map(|o| o.id())),
             // The primary selection is not tracked; drop its offer.
-            device::Event::PrimarySelection { id } => {
-                if let Some(o) = id {
-                    state.offers.remove(&o.id());
-                }
+            device::Event::PrimarySelection { id: Some(o) } => {
+                state.offers.remove(&o.id());
             }
             device::Event::Finished => state.finished = true,
             _ => {}
@@ -109,10 +107,10 @@ impl Dispatch<Offer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let offer::Event::Offer { mime_type } = event {
-            if let Some((_, types)) = state.offers.get_mut(&offer.id()) {
-                types.push(mime_type);
-            }
+        if let offer::Event::Offer { mime_type } = event
+            && let Some((_, types)) = state.offers.get_mut(&offer.id())
+        {
+            types.push(mime_type);
         }
     }
 }

@@ -96,8 +96,12 @@ impl Settings {
     pub fn load(conn: &Connection) -> Result<Self> {
         let mut s = Settings::default();
         for d in DEFS {
-            let Some(raw) = get_raw(conn, d.name)? else { continue };
-            let Ok(value) = normalize(d, &raw) else { continue };
+            let Some(raw) = get_raw(conn, d.name)? else {
+                continue;
+            };
+            let Ok(value) = normalize(d, &raw) else {
+                continue;
+            };
             match d.name {
                 "history-limit" => s.history_limit = value.parse().unwrap_or(s.history_limit),
                 "preview-length" => s.preview_length = value.parse().ok(),
@@ -198,7 +202,10 @@ mod tests {
         assert_eq!(s.preview_length, None);
         assert!(!s.images);
         assert_eq!(s.max_entry_size, Some(2 * 1024 * 1024));
-        assert_eq!(display(&conn, def("max-entry-size").unwrap()).unwrap(), "2.0 MiB");
+        assert_eq!(
+            display(&conn, def("max-entry-size").unwrap()).unwrap(),
+            "2.0 MiB"
+        );
     }
 
     #[test]

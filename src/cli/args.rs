@@ -39,9 +39,10 @@ impl Args {
             if let Some(name) = switches.iter().find(|s| **s == spelled) {
                 args.switches.push(name);
             } else if let Some(name) = options.iter().find(|s| **s == spelled) {
-                let value = parser.value()?.into_string().map_err(|_| {
-                    anyhow::anyhow!("value of {spelled} is not valid UTF-8")
-                })?;
+                let value = parser
+                    .value()?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("value of {spelled} is not valid UTF-8"))?;
                 args.options.insert(name, value);
             } else {
                 return Err(arg.unexpected().into());

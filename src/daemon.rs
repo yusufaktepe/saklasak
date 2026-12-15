@@ -47,7 +47,13 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
         crate::db::maybe_incremental_vacuum(&store.conn)?;
         let backend = clipboard::connect()?;
         eprintln!("saklasak: watching the clipboard ({})", backend.name());
-        Daemon { store, backend, listener, quit: false }.run(signals)
+        Daemon {
+            store,
+            backend,
+            listener,
+            quit: false,
+        }
+        .run(signals)
     })();
     let _ = std::fs::remove_file(&paths.socket);
     result
@@ -74,9 +80,12 @@ impl Daemon {
             }
 
             let display = self.backend.before_poll()?;
-            let mut fds = [display, self.listener.as_raw_fd(), signals.as_raw_fd()].map(|fd| {
-                libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
-            });
+            let mut fds =
+                [display, self.listener.as_raw_fd(), signals.as_raw_fd()].map(|fd| libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
             // SAFETY: `fds` is a valid array for the duration of the call.
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
                 let err = std::io::Error::last_os_error();
@@ -204,7 +213,10 @@ impl Daemon {
 /// Bind the IPC socket, refusing to start if another daemon answers on it.
 fn bind(path: &Path) -> Result<UnixListener> {
     if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
     }
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,

@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::wrapper::ConnectionExt as _;
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
@@ -22,6 +21,7 @@ use x11rb::protocol::xproto::{
     Timestamp, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
 use super::{Backend, Event, Payload, Policy, READ_TIMEOUT, capture};
@@ -101,7 +101,9 @@ impl X11 {
             x11rb::COPY_FROM_PARENT,
             &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )?;
-        conn.xfixes_query_version(5, 0)?.reply().context("the X server lacks XFixes")?;
+        conn.xfixes_query_version(5, 0)?
+            .reply()
+            .context("the X server lacks XFixes")?;
         conn.xfixes_select_selection_input(
             window,
             atoms.CLIPBOARD,
@@ -139,7 +141,8 @@ impl X11 {
         if let Some(n) = self.name_cache.get(&atom) {
             return Ok(n.clone());
         }
-        let name = String::from_utf8_lossy(&self.conn.get_atom_name(atom)?.reply()?.name).into_owned();
+        let name =
+            String::from_utf8_lossy(&self.conn.get_atom_name(atom)?.reply()?.name).into_owned();
         self.name_cache.insert(atom, name.clone());
         Ok(name)
     }
@@ -154,7 +157,9 @@ impl X11 {
                 match ev {
                     // Keep serving paste requests while we wait.
                     XEvent::SelectionRequest(req) => self.serve(&req)?,
-                    XEvent::PropertyNotify(ref p) if p.window != self.window => self.continue_incr(p)?,
+                    XEvent::PropertyNotify(ref p) if p.window != self.window => {
+                        self.continue_incr(p)?
+                    }
                     other => self.deferred.push_back(other),
                 }
             }
@@ -170,11 +175,13 @@ impl X11 {
     /// A current server timestamp, obtained by touching a property.
     fn server_time(&mut self) -> Result<Timestamp> {
         let (win, prop) = (self.window, self.atoms.SAKLASAK_TIME);
-        self.conn.change_property8(PropMode::APPEND, win, prop, AtomEnum::STRING, &[])?;
+        self.conn
+            .change_property8(PropMode::APPEND, win, prop, AtomEnum::STRING, &[])?;
         self.conn.flush()?;
-        let ev = self.wait_for(Instant::now() + READ_TIMEOUT, |e| {
-            matches!(e, XEvent::PropertyNotify(p) if p.window == win && p.atom == prop)
-        })?;
+        let ev = self.wait_for(
+            Instant::now() + READ_TIMEOUT,
+            |e| matches!(e, XEvent::PropertyNotify(p) if p.window == win && p.atom == prop),
+        )?;
         match ev {
             XEvent::PropertyNotify(p) => Ok(p.time),
             _ => unreachable!(),
@@ -183,21 +190,33 @@ impl X11 {
 
     /// Convert the clipboard to `target` and return the bytes, following
     /// INCR transfers. `Ok(None)` when larger than `max`.
-    fn convert(&mut self, target: Atom, time: Timestamp, max: Option<u64>) -> Result<Option<Vec<u8>>> {
+    fn convert(
+        &mut self,
+        target: Atom,
+        time: Timestamp,
+        max: Option<u64>,
+    ) -> Result<Option<Vec<u8>>> {
         let (win, prop) = (self.window, self.atoms.SAKLASAK_DATA);
         let deadline = Instant::now() + READ_TIMEOUT;
         self.conn.delete_property(win, prop)?;
-        self.conn.convert_selection(win, self.atoms.CLIPBOARD, target, prop, time)?;
+        self.conn
+            .convert_selection(win, self.atoms.CLIPBOARD, target, prop, time)?;
         self.conn.flush()?;
-        let ev = self.wait_for(deadline, |e| {
-            matches!(e, XEvent::SelectionNotify(n) if n.requestor == win)
-        })?;
-        let XEvent::SelectionNotify(notify) = ev else { unreachable!() };
+        let ev = self.wait_for(
+            deadline,
+            |e| matches!(e, XEvent::SelectionNotify(n) if n.requestor == win),
+        )?;
+        let XEvent::SelectionNotify(notify) = ev else {
+            unreachable!()
+        };
         if notify.property == NONE {
             return Ok(Some(Vec::new())); // The owner refused this target.
         }
         let too_big = |n: usize| max.is_some_and(|m| n as u64 > m);
-        let reply = self.conn.get_property(true, win, prop, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+        let reply = self
+            .conn
+            .get_property(true, win, prop, AtomEnum::ANY, 0, u32::MAX / 4)?
+            .reply()?;
         if reply.type_ != self.atoms.INCR {
             return Ok((!too_big(reply.value.len())).then_some(reply.value));
         }
@@ -209,7 +228,10 @@ impl X11 {
                 matches!(e, XEvent::PropertyNotify(p)
                     if p.window == win && p.atom == prop && p.state == Property::NEW_VALUE)
             })?;
-            let part = self.conn.get_property(true, win, prop, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+            let part = self
+                .conn
+                .get_property(true, win, prop, AtomEnum::ANY, 0, u32::MAX / 4)?
+                .reply()?;
             if part.value.is_empty() {
                 return Ok(Some(data));
             }
@@ -222,11 +244,12 @@ impl X11 {
 
     /// Read the content another client just put on the clipboard.
     fn capture(&mut self, time: Timestamp, policy: &Policy) -> Result<Event> {
-        let targets = self.convert(self.atoms.TARGETS, time, Some(64 * 1024))?.unwrap_or_default();
+        let targets = self
+            .convert(self.atoms.TARGETS, time, Some(64 * 1024))?
+            .unwrap_or_default();
         let mut types = Vec::new();
-        for chunk in targets.chunks_exact(4) {
-            let atom = u32::from_ne_bytes(chunk.try_into().unwrap());
-            types.push(self.atom_name(atom)?);
+        for chunk in targets.as_chunks::<4>().0 {
+            types.push(self.atom_name(u32::from_ne_bytes(*chunk))?);
         }
         capture(&types, policy, |name, max| {
             let atom = self.atom(name)?;
@@ -237,28 +260,58 @@ impl X11 {
     /// Answer a paste request while we own the clipboard.
     fn serve(&mut self, req: &SelectionRequestEvent) -> Result<()> {
         // Obsolete clients pass no property; use the target name then.
-        let property = if req.property == NONE { req.target } else { req.property };
+        let property = if req.property == NONE {
+            req.target
+        } else {
+            req.property
+        };
         let mut answered = false;
-        if let Some(owned) = self.owned.as_ref().filter(|_| req.selection == self.atoms.CLIPBOARD) {
+        if let Some(owned) = self
+            .owned
+            .as_ref()
+            .filter(|_| req.selection == self.atoms.CLIPBOARD)
+        {
             if req.target == self.atoms.TARGETS {
                 let mut list = owned.targets.clone();
                 list.extend([self.atoms.TARGETS, self.atoms.TIMESTAMP]);
-                self.conn.change_property32(PropMode::REPLACE, req.requestor, property, self.atoms.ATOM, &list)?;
+                self.conn.change_property32(
+                    PropMode::REPLACE,
+                    req.requestor,
+                    property,
+                    self.atoms.ATOM,
+                    &list,
+                )?;
                 answered = true;
             } else if req.target == self.atoms.TIMESTAMP {
-                self.conn.change_property32(PropMode::REPLACE, req.requestor, property, self.atoms.INTEGER, &[owned.time])?;
+                self.conn.change_property32(
+                    PropMode::REPLACE,
+                    req.requestor,
+                    property,
+                    self.atoms.INTEGER,
+                    &[owned.time],
+                )?;
                 answered = true;
             } else if owned.targets.contains(&req.target) {
                 let data = owned.payload.data.clone();
                 // TEXT asks the owner to pick an encoding; we answer UTF-8.
-                let ty = if req.target == self.atoms.TEXT { self.atoms.UTF8_STRING } else { req.target };
+                let ty = if req.target == self.atoms.TEXT {
+                    self.atoms.UTF8_STRING
+                } else {
+                    req.target
+                };
                 if data.len() > self.chunk {
                     self.conn.change_window_attributes(
                         req.requestor,
                         &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
                     )?;
                     let len = data.len().min(u32::MAX as usize) as u32;
-                    self.conn.change_property32(PropMode::REPLACE, req.requestor, property, self.atoms.INCR, &[len])?;
+                    self.conn.change_property32(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        property,
+                        self.atoms.INCR,
+                        &[len],
+                    )?;
                     self.incr.push(IncrSend {
                         requestor: req.requestor,
                         property,
@@ -268,7 +321,13 @@ impl X11 {
                         last_activity: Instant::now(),
                     });
                 } else {
-                    self.conn.change_property8(PropMode::REPLACE, req.requestor, property, ty, &data)?;
+                    self.conn.change_property8(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        property,
+                        ty,
+                        &data,
+                    )?;
                 }
                 answered = true;
             }
@@ -282,27 +341,42 @@ impl X11 {
             target: req.target,
             property: if answered { property } else { NONE },
         };
-        self.conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
+        self.conn
+            .send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
         Ok(())
     }
 
     /// Send the next INCR chunk after the requestor deleted the last one.
     fn continue_incr(&mut self, p: &x11rb::protocol::xproto::PropertyNotifyEvent) -> Result<()> {
-        self.incr.retain(|t| t.last_activity.elapsed() < INCR_TIMEOUT);
+        self.incr
+            .retain(|t| t.last_activity.elapsed() < INCR_TIMEOUT);
         if p.state != Property::DELETE {
             return Ok(());
         }
-        let Some(i) = self.incr.iter().position(|t| t.requestor == p.window && t.property == p.atom) else {
+        let Some(i) = self
+            .incr
+            .iter()
+            .position(|t| t.requestor == p.window && t.property == p.atom)
+        else {
             return Ok(());
         };
         let t = &mut self.incr[i];
         let end = (t.offset + self.chunk).min(t.data.len());
         // The final, empty chunk marks the end of the transfer.
-        self.conn.change_property8(PropMode::REPLACE, t.requestor, t.property, t.target, &t.data[t.offset..end])?;
+        self.conn.change_property8(
+            PropMode::REPLACE,
+            t.requestor,
+            t.property,
+            t.target,
+            &t.data[t.offset..end],
+        )?;
         if t.offset == end {
             let t = self.incr.remove(i);
             // Stop watching the requestor's properties.
-            self.conn.change_window_attributes(t.requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT))?;
+            self.conn.change_window_attributes(
+                t.requestor,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+            )?;
         } else {
             t.offset = end;
             t.last_activity = Instant::now();
@@ -346,7 +420,11 @@ impl Backend for X11 {
     fn after_poll(&mut self, _readable: bool, policy: &Policy) -> Result<Vec<Event>> {
         let mut out = Vec::new();
         if std::mem::take(&mut self.check_owner) {
-            let owner = self.conn.get_selection_owner(self.atoms.CLIPBOARD)?.reply()?.owner;
+            let owner = self
+                .conn
+                .get_selection_owner(self.atoms.CLIPBOARD)?
+                .reply()?
+                .owner;
             if owner == NONE {
                 out.push(Event::Emptied);
             } else if owner != self.window && policy.capture {
@@ -360,7 +438,11 @@ impl Backend for X11 {
         loop {
             let ev = match self.deferred.pop_front() {
                 Some(ev) => ev,
-                None => match self.conn.poll_for_event().context("lost the X connection")? {
+                None => match self
+                    .conn
+                    .poll_for_event()
+                    .context("lost the X connection")?
+                {
                     Some(ev) => ev,
                     None => break,
                 },
@@ -378,19 +460,29 @@ impl Backend for X11 {
             targets.push(self.atom(t)?);
         }
         let time = self.server_time()?;
-        self.conn.set_selection_owner(self.window, self.atoms.CLIPBOARD, time)?;
-        let owner = self.conn.get_selection_owner(self.atoms.CLIPBOARD)?.reply()?.owner;
+        self.conn
+            .set_selection_owner(self.window, self.atoms.CLIPBOARD, time)?;
+        let owner = self
+            .conn
+            .get_selection_owner(self.atoms.CLIPBOARD)?
+            .reply()?
+            .owner;
         if owner != self.window {
             bail!("could not take ownership of the clipboard");
         }
-        self.owned = Some(Owned { payload, targets, time });
+        self.owned = Some(Owned {
+            payload,
+            targets,
+            time,
+        });
         Ok(())
     }
 
     fn clear(&mut self) -> Result<()> {
         if self.owned.take().is_some() {
             let time = self.server_time()?;
-            self.conn.set_selection_owner(NONE, self.atoms.CLIPBOARD, time)?;
+            self.conn
+                .set_selection_owner(NONE, self.atoms.CLIPBOARD, time)?;
             self.conn.flush()?;
         }
         Ok(())

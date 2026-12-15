@@ -92,27 +92,27 @@ impl State {
 }
 
 mod ext {
-    use wayland_protocols::ext::data_control::v1::client::{
-        ext_data_control_device_v1 as device, ext_data_control_manager_v1 as manager,
-        ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
-    };
     use device::ExtDataControlDeviceV1 as Device;
     use manager::ExtDataControlManagerV1 as Manager;
     use offer::ExtDataControlOfferV1 as Offer;
     use source::ExtDataControlSourceV1 as Source;
+    use wayland_protocols::ext::data_control::v1::client::{
+        ext_data_control_device_v1 as device, ext_data_control_manager_v1 as manager,
+        ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
+    };
 
     include!("wayland_protocol.rs");
 }
 
 mod wlr {
-    use wayland_protocols_wlr::data_control::v1::client::{
-        zwlr_data_control_device_v1 as device, zwlr_data_control_manager_v1 as manager,
-        zwlr_data_control_offer_v1 as offer, zwlr_data_control_source_v1 as source,
-    };
     use device::ZwlrDataControlDeviceV1 as Device;
     use manager::ZwlrDataControlManagerV1 as Manager;
     use offer::ZwlrDataControlOfferV1 as Offer;
     use source::ZwlrDataControlSourceV1 as Source;
+    use wayland_protocols_wlr::data_control::v1::client::{
+        zwlr_data_control_device_v1 as device, zwlr_data_control_manager_v1 as manager,
+        zwlr_data_control_offer_v1 as offer, zwlr_data_control_source_v1 as source,
+    };
 
     include!("wayland_protocol.rs");
 }
@@ -126,7 +126,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, version } = event {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
             match interface.as_str() {
                 // The first seat is the one clipboard managers follow.
                 "wl_seat" if state.seat.is_none() => {
@@ -163,17 +168,28 @@ impl Wayland {
         let (control, protocol): (Box<dyn ControlOps>, _) =
             if let Some((name, version)) = state.ext_manager {
                 let m = registry.bind(name, version.min(1), &qh, ());
-                (Box::new(ext::Control::new(m, &seat, &qh)), "wayland, ext-data-control")
+                (
+                    Box::new(ext::Control::new(m, &seat, &qh)),
+                    "wayland, ext-data-control",
+                )
             } else if let Some((name, version)) = state.wlr_manager {
                 let m = registry.bind(name, version.min(2), &qh, ());
-                (Box::new(wlr::Control::new(m, &seat, &qh)), "wayland, wlr-data-control")
+                (
+                    Box::new(wlr::Control::new(m, &seat, &qh)),
+                    "wayland, wlr-data-control",
+                )
             } else {
                 bail!("the compositor supports neither ext-data-control nor wlr-data-control");
             };
         state.control = Some(control);
         // Receive the current selection, sent when the device is created.
         queue.roundtrip(&mut state)?;
-        Ok(Self { queue, state, guard: None, protocol })
+        Ok(Self {
+            queue,
+            state,
+            guard: None,
+            protocol,
+        })
     }
 
     /// Fetch one type of an offer through a pipe.
@@ -206,13 +222,14 @@ impl Backend for Wayland {
     }
 
     fn after_poll(&mut self, readable: bool, policy: &Policy) -> Result<Vec<Event>> {
-        if let Some(guard) = self.guard.take() {
-            if readable {
-                match guard.read() {
-                    Ok(_) => {}
-                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(e).context("lost the Wayland connection"),
-                }
+        // Dropping the guard without reading cancels the read.
+        if let Some(guard) = self.guard.take()
+            && readable
+        {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e).context("lost the Wayland connection"),
             }
         }
         self.queue.dispatch_pending(&mut self.state)?;
@@ -224,7 +241,9 @@ impl Backend for Wayland {
             Some(Pending::Cleared) => vec![Event::Emptied],
             Some(Pending::Offer(_, _)) if !policy.capture => vec![],
             Some(Pending::Offer(offer, types)) => {
-                match capture(&types, policy, |mime, max| self.read(offer.as_ref(), mime, max)) {
+                match capture(&types, policy, |mime, max| {
+                    self.read(offer.as_ref(), mime, max)
+                }) {
                     Ok(event) => vec![event],
                     Err(e) => {
                         eprintln!("saklasak: cannot read the clipboard: {e:#}");

@@ -27,8 +27,13 @@ const CONCEALED_TYPE: &str = "application/x-nspasteboard-concealed-type";
 
 /// Text targets, most preferred first. X11 atoms and MIME types mix freely
 /// because XWayland and native clients offer both.
-const TEXT_TYPES: &[&str] =
-    &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+const TEXT_TYPES: &[&str] = &[
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "text/plain",
+    "STRING",
+    "TEXT",
+];
 
 /// How long to wait for a source application to deliver content.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -71,9 +76,10 @@ impl Payload {
                 types: TEXT_TYPES.iter().map(|s| s.to_string()).collect(),
                 data: Arc::from(t.as_bytes()),
             },
-            Clip::Image { mime, data } => {
-                Payload { types: vec![mime.clone()], data: Arc::from(data.as_slice()) }
-            }
+            Clip::Image { mime, data } => Payload {
+                types: vec![mime.clone()],
+                data: Arc::from(data.as_slice()),
+            },
         }
     }
 }
@@ -167,9 +173,10 @@ pub fn to_clip(choice: &Choice, data: Vec<u8>) -> Option<Clip> {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
         })),
-        Choice::Image(mime) if !data.is_empty() => {
-            Some(Clip::Image { mime: mime.clone(), data })
-        }
+        Choice::Image(mime) if !data.is_empty() => Some(Clip::Image {
+            mime: mime.clone(),
+            data,
+        }),
         _ => None,
     }
 }
@@ -209,7 +216,11 @@ pub fn capture(
 
 /// Read a pipe to EOF, giving up after `timeout` or past `max` bytes
 /// (`Ok(None)` when too large).
-pub fn read_pipe(mut pipe: impl Read + AsFd, timeout: Duration, max: Option<u64>) -> Result<Option<Vec<u8>>> {
+pub fn read_pipe(
+    mut pipe: impl Read + AsFd,
+    timeout: Duration,
+    max: Option<u64>,
+) -> Result<Option<Vec<u8>>> {
     let deadline = Instant::now() + timeout;
     let mut data = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -237,7 +248,11 @@ pub fn read_pipe(mut pipe: impl Read + AsFd, timeout: Duration, max: Option<u64>
 
 /// Wait until `fd` is readable or `timeout` passes. Returns readiness.
 pub fn wait_readable(fd: std::os::fd::RawFd, timeout: Duration) -> Result<bool> {
-    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
     // SAFETY: one valid pollfd for the duration of the call.
     let n = unsafe { libc::poll(&mut pfd, 1, ms) };
@@ -259,7 +274,11 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    const ALL: Policy = Policy { capture: true, images: true, max_size: None };
+    const ALL: Policy = Policy {
+        capture: true,
+        images: true,
+        max_size: None,
+    };
 
     #[test]
     fn chooses_text_before_images() {
@@ -267,14 +286,20 @@ mod tests {
         assert_eq!(choose(&t, &ALL, false), Choice::Text("UTF8_STRING".into()));
         let t = types(&["text/html", "image/jpeg", "image/png"]);
         assert_eq!(choose(&t, &ALL, false), Choice::Image("image/png".into()));
-        let no_images = Policy { images: false, ..ALL };
+        let no_images = Policy {
+            images: false,
+            ..ALL
+        };
         assert_eq!(choose(&t, &no_images, false), Choice::Nothing);
     }
 
     #[test]
     fn detects_sensitive_content() {
         let t = types(&["text/plain", KDE_PASSWORD_HINT]);
-        assert_eq!(choose(&t, &ALL, false), Choice::CheckHint(KDE_PASSWORD_HINT));
+        assert_eq!(
+            choose(&t, &ALL, false),
+            Choice::CheckHint(KDE_PASSWORD_HINT)
+        );
         assert_eq!(choose(&t, &ALL, true), Choice::Text("text/plain".into()));
         assert!(is_secret_hint(b"secret\n"));
         assert!(!is_secret_hint(b"public"));

@@ -27,9 +27,10 @@ pub fn run() -> Result<std::process::ExitCode> {
     let mut parser = lexopt::Parser::from_env();
     let command = match parser.next()? {
         None => None,
-        Some(lexopt::Arg::Value(v)) => {
-            Some(v.into_string().map_err(|_| anyhow!("command is not valid UTF-8"))?)
-        }
+        Some(lexopt::Arg::Value(v)) => Some(
+            v.into_string()
+                .map_err(|_| anyhow!("command is not valid UTF-8"))?,
+        ),
         Some(lexopt::Arg::Short('h') | lexopt::Arg::Long("help")) => {
             print!("{HELP}");
             return Ok(std::process::ExitCode::SUCCESS);
@@ -75,7 +76,10 @@ pub fn run() -> Result<std::process::ExitCode> {
         _ => {}
     }
 
-    let ctx = Ctx { store: Store::open(&paths)?, paths };
+    let ctx = Ctx {
+        store: Store::open(&paths)?,
+        paths,
+    };
     match command {
         // Bare `saklasak`: list in a terminal, otherwise store piped input.
         None if io::stdin().is_terminal() => ctx.history(&mut parser)?,
@@ -149,7 +153,9 @@ impl Ctx {
 
     /// Resolve an ID or position argument in the active history.
     fn resolve(&self, h: &History, arg: &OsString) -> Result<i64> {
-        let text = arg.to_str().ok_or_else(|| anyhow!("invalid entry argument"))?;
+        let text = arg
+            .to_str()
+            .ok_or_else(|| anyhow!("invalid entry argument"))?;
         self.store.resolve(h, text.parse::<EntryRef>()?)
     }
 
@@ -209,8 +215,14 @@ impl Ctx {
         })
     }
 
-    const LIST_SWITCHES: [&'static str; 6] =
-        ["--favourites", "--use-index", "--reverse", "--raw", "--zero", "--full"];
+    const LIST_SWITCHES: [&'static str; 6] = [
+        "--favourites",
+        "--use-index",
+        "--reverse",
+        "--raw",
+        "--zero",
+        "--full",
+    ];
 
     fn history(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &Self::LIST_SWITCHES, &["--preview-length"])?;
@@ -284,9 +296,10 @@ impl Ctx {
         let data = read_stdin()?;
         match String::from_utf8(data) {
             Ok(text) => self.store_new(Clip::Text(text)),
-            Err(e) => self.store_new(store::image_clip(e.into_bytes()).context(
-                "input is neither UTF-8 text nor a supported image",
-            )?),
+            Err(e) => self.store_new(
+                store::image_clip(e.into_bytes())
+                    .context("input is neither UTF-8 text nor a supported image")?,
+            ),
         }
     }
 
@@ -351,7 +364,11 @@ impl Ctx {
         args.expect(1, usize::MAX, "delete ID...")?;
         let h = self.active()?;
         // Resolve every argument first so positions refer to the same list.
-        let ids = args.positional.iter().map(|a| self.resolve(&h, a)).collect::<Result<Vec<_>>>()?;
+        let ids = args
+            .positional
+            .iter()
+            .map(|a| self.resolve(&h, a))
+            .collect::<Result<Vec<_>>>()?;
         let top_before = self.store.top(&h)?;
         self.store.delete(&ids)?;
         self.after_removal(&h, top_before)
@@ -365,7 +382,11 @@ impl Ctx {
         let active = self.active()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         for (h, _) in self.store.list_histories()? {
-            let mark = if h.id == active.id && !args.has("--raw") { " *" } else { "" };
+            let mark = if h.id == active.id && !args.has("--raw") {
+                " *"
+            } else {
+                ""
+            };
             writeln!(out, "{}{mark}", h.name)?;
         }
         out.flush()?;
@@ -388,7 +409,10 @@ impl Ctx {
         args.expect(1, 2, "rename-history [SRC] DEST")?;
         let (src, dest) = match args.positional.len() {
             1 => (self.active()?, args.text(0)?.unwrap()),
-            _ => (self.store.history(&args.text(0)?.unwrap())?, args.text(1)?.unwrap()),
+            _ => (
+                self.store.history(&args.text(0)?.unwrap())?,
+                args.text(1)?.unwrap(),
+            ),
         };
         self.store.rename_history(&src, &dest)
     }
@@ -413,9 +437,13 @@ impl Ctx {
         args.expect(1, 2, "backup-history [--skip-images] [SRC] DEST")?;
         let (src, dest) = match args.positional.len() {
             1 => (self.active()?, args.text(0)?.unwrap()),
-            _ => (self.store.history(&args.text(0)?.unwrap())?, args.text(1)?.unwrap()),
+            _ => (
+                self.store.history(&args.text(0)?.unwrap())?,
+                args.text(1)?.unwrap(),
+            ),
         };
-        self.store.copy_history(&src, &dest, args.has("--skip-images"))?;
+        self.store
+            .copy_history(&src, &dest, args.has("--skip-images"))?;
         Ok(())
     }
 
@@ -458,12 +486,19 @@ impl Ctx {
 
     fn status(&self, p: &mut lexopt::Parser) -> Result<()> {
         Args::parse(p, &[], &[])?.expect(0, 0, "status")?;
-        let capture = if settings::is_paused(&self.store.conn)? { "paused" } else { "enabled" };
+        let capture = if settings::is_paused(&self.store.conn)? {
+            "paused"
+        } else {
+            "enabled"
+        };
         let daemon = match ipc::send(&self.paths.socket, Request::Ping)? {
             Some(backend) => format!("running ({backend})"),
             None => "not running".to_string(),
         };
-        println!("capture: {capture}\ndaemon: {daemon}\nhistory: {}", self.active()?.name);
+        println!(
+            "capture: {capture}\ndaemon: {daemon}\nhistory: {}",
+            self.active()?.name
+        );
         Ok(())
     }
 
@@ -490,7 +525,11 @@ impl Ctx {
     fn list_settings(&self, p: &mut lexopt::Parser) -> Result<()> {
         Args::parse(p, &[], &[])?.expect(0, 0, "settings")?;
         for def in settings::DEFS {
-            println!("{:<16} {}", def.name, settings::display(&self.store.conn, def)?);
+            println!(
+                "{:<16} {}",
+                def.name,
+                settings::display(&self.store.conn, def)?
+            );
         }
         Ok(())
     }
@@ -508,7 +547,10 @@ impl Ctx {
 
 fn read_stdin() -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    io::stdin().lock().read_to_end(&mut data).context("cannot read stdin")?;
+    io::stdin()
+        .lock()
+        .read_to_end(&mut data)
+        .context("cannot read stdin")?;
     Ok(data)
 }
 
@@ -525,8 +567,9 @@ fn text_input(args: &Args, i: usize) -> Result<String> {
 /// absent or `-`.
 fn file_input(args: &Args, i: usize) -> Result<Vec<u8>> {
     match args.positional.get(i) {
-        Some(path) if path != "-" => std::fs::read(path)
-            .with_context(|| format!("cannot read {}", path.to_string_lossy())),
+        Some(path) if path != "-" => {
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.to_string_lossy()))
+        }
         _ => read_stdin(),
     }
 }

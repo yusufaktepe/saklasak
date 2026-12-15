@@ -19,7 +19,10 @@ pub fn format_size(bytes: u64) -> String {
 /// trailing `B` or `iB` is accepted). Returns `None` on malformed input.
 pub fn parse_size(input: &str) -> Option<u64> {
     let s = input.trim();
-    let s = s.strip_suffix("iB").or_else(|| s.strip_suffix('B')).unwrap_or(s);
+    let s = s
+        .strip_suffix("iB")
+        .or_else(|| s.strip_suffix('B'))
+        .unwrap_or(s);
     let (digits, mult) = match s.chars().last()? {
         'k' | 'K' => (&s[..s.len() - 1], 1u64 << 10),
         'm' | 'M' => (&s[..s.len() - 1], 1 << 20),
