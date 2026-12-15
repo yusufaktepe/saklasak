@@ -1,0 +1,251 @@
+//! Private display servers and the clipboard command-line tools that drive
+//! them: Xvfb with xclip, and headless sway with wl-clipboard.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use tempfile::TempDir;
+
+use super::secret::SecretSource;
+use super::{Env, wait_until};
+
+/// A display a test can copy to and paste from.
+pub trait Display {
+    /// Environment variables that point clients at this display.
+    fn vars(&self) -> Vec<(String, String)>;
+    /// Start a client that owns the clipboard with `data` as `mime` until
+    /// it is dropped or loses ownership.
+    fn copy(&self, env: &Env, data: &[u8], mime: &str) -> Source;
+    /// Paste `mime`; `None` when unavailable.
+    fn paste(&self, env: &Env, mime: &str) -> Option<Vec<u8>>;
+    /// Types offered by the current clipboard owner.
+    fn types(&self, env: &Env) -> Vec<String>;
+    /// Own the clipboard with `text`, marked by a password-manager hint.
+    fn offer_secret(&self, text: &str, hint: &str) -> SecretSource;
+
+    fn paste_text(&self, env: &Env) -> Option<String> {
+        self.paste(env, "text/plain;charset=utf-8")
+            .map(|b| String::from_utf8(b).unwrap())
+    }
+}
+
+/// A clipboard owner process, killed when dropped.
+pub struct Source(Child);
+
+impl Source {
+    /// Whether the process has exited (for example after losing ownership).
+    pub fn exited(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(Some(_)))
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_with_input(mut cmd: Command, data: &[u8]) -> Child {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    child
+}
+
+fn output(mut cmd: Command) -> Option<Vec<u8>> {
+    let out = cmd.stderr(Stdio::null()).output().unwrap();
+    out.status.success().then_some(out.stdout)
+}
+
+// ----- X11 -----
+
+/// A private Xvfb server, stopped when dropped.
+pub struct Xvfb {
+    child: Child,
+    pub display: String,
+}
+
+impl Xvfb {
+    pub fn start() -> Self {
+        // Pick a display number unlikely to collide with other tests.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let base = 200 + std::process::id() % 400;
+        let n = loop {
+            let n = base + NEXT.fetch_add(1, Ordering::Relaxed);
+            if !PathBuf::from(format!("/tmp/.X11-unix/X{n}")).exists()
+                && !PathBuf::from(format!("/tmp/.X{n}-lock")).exists()
+            {
+                break n;
+            }
+        };
+        let child = Command::new("Xvfb")
+            .args([
+                format!(":{n}").as_str(),
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                "640x480x24",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
+        wait_until("Xvfb to start", || socket.exists());
+        Self {
+            child,
+            display: format!(":{n}"),
+        }
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Display for Xvfb {
+    fn vars(&self) -> Vec<(String, String)> {
+        vec![("DISPLAY".into(), self.display.clone())]
+    }
+
+    fn copy(&self, env: &Env, data: &[u8], mime: &str) -> Source {
+        let mut cmd = env.command("xclip");
+        // -quiet keeps xclip in the foreground so the test controls it.
+        cmd.args(["-quiet", "-selection", "clipboard", "-t", mime, "-i"]);
+        Source(spawn_with_input(cmd, data))
+    }
+
+    fn paste(&self, env: &Env, mime: &str) -> Option<Vec<u8>> {
+        // xclip asks for exactly the target named; use UTF8_STRING for text.
+        let target = if mime.starts_with("text/plain") {
+            "UTF8_STRING"
+        } else {
+            mime
+        };
+        let mut cmd = env.command("xclip");
+        cmd.args(["-o", "-selection", "clipboard", "-t", target]);
+        output(cmd)
+    }
+
+    fn types(&self, env: &Env) -> Vec<String> {
+        let out = self.paste(env, "TARGETS").unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn offer_secret(&self, text: &str, hint: &str) -> SecretSource {
+        SecretSource::x11(&self.display, text, hint)
+    }
+}
+
+// ----- Wayland -----
+
+/// A headless sway compositor with a private runtime directory.
+pub struct Sway {
+    child: Child,
+    pub runtime: TempDir,
+    pub socket: String,
+}
+
+impl Sway {
+    pub fn start() -> Self {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = runtime.path().join("sway.conf");
+        std::fs::write(&config, "xwayland disable\n").unwrap();
+        let child = Command::new("sway")
+            .arg("-c")
+            .arg(&config)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env("WLR_RENDERER", "pixman")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut socket = None;
+        wait_until("sway to start", || {
+            socket = std::fs::read_dir(runtime.path())
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .find(|n| n.starts_with("wayland-") && !n.ends_with(".lock"));
+            socket.is_some()
+        });
+        Self {
+            child,
+            socket: socket.unwrap(),
+            runtime,
+        }
+    }
+
+    /// Whether the compositor offers a global named `interface`.
+    pub fn has_global(&self, interface: &str) -> bool {
+        super::secret::wayland_globals(&self.socket_path())
+            .iter()
+            .any(|g| g == interface)
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.runtime.path().join(&self.socket)
+    }
+}
+
+impl Drop for Sway {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Display for Sway {
+    fn vars(&self) -> Vec<(String, String)> {
+        vec![
+            ("WAYLAND_DISPLAY".into(), self.socket.clone()),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                self.runtime.path().display().to_string(),
+            ),
+        ]
+    }
+
+    fn copy(&self, env: &Env, data: &[u8], mime: &str) -> Source {
+        let mut cmd = env.command("wl-copy");
+        cmd.args(["--foreground", "--type", mime]);
+        Source(spawn_with_input(cmd, data))
+    }
+
+    fn paste(&self, env: &Env, mime: &str) -> Option<Vec<u8>> {
+        let mut cmd = env.command("wl-paste");
+        cmd.args(["--no-newline", "--type", mime]);
+        output(cmd)
+    }
+
+    fn types(&self, env: &Env) -> Vec<String> {
+        let mut cmd = env.command("wl-paste");
+        cmd.arg("--list-types");
+        let out = output(cmd).unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn offer_secret(&self, text: &str, hint: &str) -> SecretSource {
+        SecretSource::wayland(self.socket_path(), text, hint)
+    }
+}

@@ -1,0 +1,244 @@
+//! Clipboard behaviour checks shared by the X11 and Wayland tests.
+//!
+//! Each scenario starts from an empty data directory on a fresh display.
+//! Instantiate them with [`scenario_tests!`].
+
+use super::display::Display;
+use super::{Env, png, wait_until};
+
+const TEXT: &str = "text/plain;charset=utf-8";
+
+/// Generate one `#[test]` per scenario. `$setup` yields `Option<display>`;
+/// `None` skips the test.
+#[macro_export]
+macro_rules! scenario_tests {
+    ($setup:expr) => {
+        $crate::scenario_tests!($setup;
+            startup_publishes_newest_entry,
+            startup_captures_existing_content,
+            capture_survives_source_exit,
+            duplicate_moves_to_top_and_keeps_id,
+            large_text_round_trip,
+            image_round_trip,
+            images_support_off_skips_images,
+            max_entry_size_skips_large_content,
+            cli_changes_publish,
+            pause_skips_capture,
+            sensitive_content_is_skipped,
+            non_secret_hint_is_captured
+        );
+    };
+    ($setup:expr; $($name:ident),+) => {
+        $(
+            #[test]
+            fn $name() {
+                if let Some(display) = $setup {
+                    $crate::common::scenarios::$name(&display);
+                }
+            }
+        )+
+    };
+}
+
+fn env(d: &dyn Display) -> Env {
+    Env::with_vars(d.vars())
+}
+
+/// Wait until the clipboard holds `text`.
+fn wait_clipboard(d: &dyn Display, env: &Env, text: &str) {
+    wait_until(&format!("the clipboard to hold {text:?}"), || {
+        d.paste_text(env).as_deref() == Some(text)
+    });
+}
+
+/// Wait until the newest entry's preview is `preview`.
+fn wait_newest(env: &Env, preview: &str) {
+    wait_until(&format!("{preview:?} to be the newest entry"), || {
+        env.previews().first().map(String::as_str) == Some(preview)
+    });
+}
+
+/// Give the daemon time to (not) react; used before asserting that
+/// something did not happen.
+fn settle() {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+pub fn startup_publishes_newest_entry(d: &dyn Display) {
+    let env = env(d);
+    env.add("older");
+    env.add("newest");
+    let _daemon = env.daemon();
+    wait_clipboard(d, &env, "newest");
+}
+
+pub fn startup_captures_existing_content(d: &dyn Display) {
+    let env = env(d);
+    env.add("stored");
+    let _source = d.copy(&env, b"already copied", TEXT);
+    wait_clipboard(d, &env, "already copied");
+    let _daemon = env.daemon();
+    wait_newest(&env, "already copied");
+    assert_eq!(env.previews(), ["already copied", "stored"]);
+}
+
+pub fn capture_survives_source_exit(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    let mut source = d.copy(&env, b"hello world \n\n", TEXT);
+    // Trailing whitespace is stripped (ignore-trailing defaults to on).
+    wait_newest(&env, "hello world");
+    // The daemon took ownership, so the source lost it and exited.
+    wait_until("the source to exit", || source.exited());
+    drop(source);
+    wait_clipboard(d, &env, "hello world");
+    assert!(d.types(&env).iter().any(|t| t == "UTF8_STRING"));
+}
+
+pub fn duplicate_moves_to_top_and_keeps_id(d: &dyn Display) {
+    let env = env(d);
+    let first = env.add("first");
+    env.add("second");
+    let _daemon = env.daemon();
+    wait_clipboard(d, &env, "second");
+    let _source = d.copy(&env, b"first  ", TEXT);
+    wait_newest(&env, "first");
+    assert_eq!(env.ok(&["history"]), format!("{first}: first\n2: second\n"));
+    wait_clipboard(d, &env, "first");
+}
+
+pub fn large_text_round_trip(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    // Well above one X11 request, so INCR is used in both directions.
+    let text: String = (0..30_000)
+        .map(|i| format!("line {i:05} of a large clipboard\n"))
+        .collect();
+    let text = text.trim_end();
+    let source = d.copy(&env, text.as_bytes(), TEXT);
+    wait_until("the large entry", || {
+        env.ok(&["history-size"]).trim() == "1"
+    });
+    drop(source);
+    assert_eq!(env.ok(&["get", "@0"]), text);
+    wait_until("the large paste", || {
+        d.paste_text(&env).as_deref() == Some(text)
+    });
+}
+
+pub fn image_round_trip(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    let image = png(400, 300, 600_000);
+    let source = d.copy(&env, &image, "image/png");
+    wait_until("the image entry", || {
+        env.ok(&["history"])
+            .contains("[[image/png; 586 KiB; 400 × 300 (")
+    });
+    drop(source);
+    assert_eq!(env.run_with(&["get", "@0"], b"").stdout, image);
+    assert_eq!(env.ok(&["get-type", "@0"]), "image/png\n");
+    wait_until("the image paste", || {
+        d.paste(&env, "image/png").as_deref() == Some(&image[..])
+    });
+}
+
+pub fn images_support_off_skips_images(d: &dyn Display) {
+    let env = env(d);
+    env.ok(&["images-support", "off"]);
+    let _daemon = env.daemon();
+    let image_source = d.copy(&env, &png(10, 10, 100), "image/png");
+    settle();
+    drop(image_source);
+    let _source = d.copy(&env, b"after", TEXT);
+    wait_newest(&env, "after");
+    assert_eq!(env.previews(), ["after"]);
+}
+
+pub fn max_entry_size_skips_large_content(d: &dyn Display) {
+    let env = env(d);
+    env.ok(&["max-entry-size", "1K"]);
+    let _daemon = env.daemon();
+    let big = d.copy(&env, "x".repeat(4096).as_bytes(), TEXT);
+    settle();
+    drop(big);
+    let _source = d.copy(&env, b"small", TEXT);
+    wait_newest(&env, "small");
+    assert_eq!(env.previews(), ["small"]);
+}
+
+pub fn cli_changes_publish(d: &dyn Display) {
+    let env = env(d);
+    env.add("a");
+    env.add("b");
+    let _daemon = env.daemon();
+    wait_clipboard(d, &env, "b");
+
+    env.ok(&["select", "@1"]);
+    wait_clipboard(d, &env, "a");
+
+    // An empty history leaves the clipboard alone; the first add publishes.
+    env.ok(&["switch-history", "work"]);
+    settle();
+    assert_eq!(d.paste_text(&env).as_deref(), Some("a"));
+    env.add("w");
+    wait_clipboard(d, &env, "w");
+
+    env.ok(&["switch-history", "default"]);
+    wait_clipboard(d, &env, "a");
+
+    env.ok(&["replace", "@0", "a2"]);
+    wait_clipboard(d, &env, "a2");
+
+    env.ok(&["delete", "@0"]);
+    wait_clipboard(d, &env, "b");
+
+    env.ok(&["empty"]);
+    wait_until("the clipboard to be cleared", || {
+        d.paste_text(&env).is_none()
+    });
+}
+
+pub fn pause_skips_capture(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    env.ok(&["pause"]);
+    assert!(env.ok(&["status"]).contains("capture: paused"));
+    let source = d.copy(&env, b"while paused", TEXT);
+    wait_clipboard(d, &env, "while paused");
+    settle();
+    assert_eq!(env.ok(&["history-size"]), "0\n");
+    drop(source);
+
+    env.ok(&["resume"]);
+    let _source = d.copy(&env, b"resumed", TEXT);
+    wait_newest(&env, "resumed");
+    assert_eq!(env.previews(), ["resumed"]);
+}
+
+pub fn sensitive_content_is_skipped(d: &dyn Display) {
+    let env = env(d);
+    env.add("before");
+    let daemon = env.daemon();
+    wait_clipboard(d, &env, "before");
+
+    let secret = d.offer_secret("hunter2", "secret");
+    // The password manager keeps the clipboard; nothing is stored.
+    wait_clipboard(d, &env, "hunter2");
+    wait_until("the daemon to log the skip", || {
+        daemon.log().contains("sensitive content")
+    });
+    assert_eq!(env.previews(), ["before"]);
+
+    // When the password manager clears it, the newest entry comes back.
+    drop(secret);
+    wait_clipboard(d, &env, "before");
+    assert_eq!(env.previews(), ["before"]);
+}
+
+pub fn non_secret_hint_is_captured(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    let _source = d.offer_secret("visible", "public");
+    wait_newest(&env, "visible");
+}

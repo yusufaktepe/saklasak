@@ -41,5 +41,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them.
 - systemd user unit in `contrib/` and a README covering installation,
   usage, settings and design.
+- `SAKLASAK_WAYLAND_PROTOCOL=ext|wlr` chooses the Wayland data-control
+  protocol.
+- Integration tests: every CLI command and option, concurrent writers, and
+  clipboard scenarios on a private Xvfb server and a headless sway (both
+  data-control protocols), including password-manager hints.
 - Socket protocol through which the CLI asks the daemon to update the
   clipboard.
+
+### Fixed
+- "database is locked" errors when the CLI and the daemon accessed the
+  database at the same moment: the journal mode is now switched only on a
+  new database, opening retries while another process holds the lock, and
+  write transactions start with `BEGIN IMMEDIATE`.

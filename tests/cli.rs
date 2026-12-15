@@ -1,0 +1,454 @@
+//! Command-line tests: every command and option against a temporary data
+//! directory, without a display or daemon.
+
+mod common;
+
+use common::{Env, png, write_file};
+
+/// `history` output as lines.
+fn rows(env: &Env, args: &[&str]) -> Vec<String> {
+    let mut full = vec!["history"];
+    full.extend_from_slice(args);
+    env.ok(&full).lines().map(str::to_string).collect()
+}
+
+#[test]
+fn help_and_version() {
+    let env = Env::new();
+    let help = env.ok(&["--help"]);
+    assert!(help.starts_with("saklasak — clipboard history manager"));
+    assert_eq!(env.ok(&["-h"]), help);
+    assert_eq!(env.ok(&["help"]), help);
+    assert_eq!(
+        env.ok(&["--version"]),
+        format!("saklasak {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(env.fail(&["--bogus"]).contains("--bogus"));
+    assert!(env.fail(&["bogus"]).contains("unknown command 'bogus'"));
+}
+
+#[test]
+fn bare_command_stores_piped_text_and_images() {
+    let env = Env::new();
+    assert_eq!(env.ok_with(&[], b"piped text\n"), "1\n");
+    let image = png(3, 2, 10);
+    assert_eq!(env.ok_with(&[], &image), "2\n");
+    assert_eq!(env.ok(&["get-type", "@0"]), "image/png\n");
+    assert_eq!(env.ok(&["get", "@1"]), "piped text");
+    let out = env.run_with(&[], &[0xff, 0xfe, 0x00]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("neither UTF-8 text nor a supported image")
+    );
+}
+
+#[test]
+fn add_prints_ids_and_handles_duplicates() {
+    let env = Env::new();
+    assert_eq!(env.add("one"), "1");
+    assert_eq!(env.add("two"), "2");
+    // A duplicate (ignoring trailing whitespace) keeps its ID and moves up.
+    assert_eq!(env.ok_with(&["add"], b"one \n\n"), "1\n");
+    assert_eq!(rows(&env, &[]), ["1: one", "2: two"]);
+    // Text starting with '-' after `--`.
+    assert_eq!(env.ok(&["add", "--", "-dash"]), "3\n");
+    assert_eq!(env.ok(&["get", "3"]), "-dash");
+}
+
+#[test]
+fn blank_and_invalid_input_is_rejected() {
+    let env = Env::new();
+    assert!(
+        env.fail(&["add", " \n\t"])
+            .contains("empty or whitespace only")
+    );
+    assert!(env.run_with(&["add"], b"").status.code() == Some(1));
+    let out = env.run_with(&["add"], &[0xff, 0xfe]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not valid UTF-8"));
+    let dir = env.dir.path();
+    let not_image = write_file(dir, "x.txt", b"hello");
+    assert!(
+        env.fail(&["add-image", not_image.to_str().unwrap()])
+            .contains("not a supported image")
+    );
+    assert!(
+        env.fail(&["add-image", "/nonexistent.png"])
+            .contains("cannot read")
+    );
+    assert_eq!(env.ok(&["history-size"]), "0\n");
+}
+
+#[test]
+fn history_flags() {
+    let env = Env::new();
+    env.add("alpha");
+    env.add("beta\nsecond line");
+    env.add("gamma");
+    env.ok(&["fav", "1"]);
+
+    assert_eq!(
+        rows(&env, &[]),
+        ["3: gamma", "2: beta↵second line", "1: ★ alpha"]
+    );
+    assert_eq!(
+        rows(&env, &["--reverse"]),
+        ["1: ★ alpha", "2: beta↵second line", "3: gamma"]
+    );
+    assert_eq!(
+        rows(&env, &["--raw"]),
+        ["gamma", "beta↵second line", "alpha"]
+    );
+    assert_eq!(
+        rows(&env, &["--use-index"]),
+        ["#0: gamma", "#1: beta↵second line", "#2: ★ alpha"]
+    );
+    assert_eq!(rows(&env, &["--favourites"]), ["1: ★ alpha"]);
+    assert_eq!(
+        rows(&env, &["--favourites", "--use-index"]),
+        ["#2: ★ alpha"]
+    );
+    assert_eq!(
+        rows(&env, &["--preview-length", "3"]),
+        ["3: gam…", "2: bet…", "1: ★ alp…"]
+    );
+    assert_eq!(
+        env.ok(&["history", "--zero", "--raw"]),
+        "gamma\0beta↵second line\0alpha\0"
+    );
+    assert_eq!(
+        env.ok(&["history", "--full", "--raw"]),
+        "gamma\nbeta\nsecond line\nalpha\n"
+    );
+    assert!(
+        env.fail(&["history", "--preview-length", "0"])
+            .contains("positive number or off")
+    );
+    assert!(env.fail(&["history", "extra"]).contains("usage"));
+}
+
+#[test]
+fn preview_length_setting_applies_to_listings() {
+    let env = Env::new();
+    env.add(&"x".repeat(300));
+    assert_eq!(rows(&env, &["--raw"])[0].chars().count(), 161); // 160 + "…"
+    env.ok(&["preview-length", "10"]);
+    assert_eq!(rows(&env, &["--raw"])[0], format!("{}…", "x".repeat(10)));
+    env.ok(&["preview-length", "off"]);
+    assert_eq!(rows(&env, &["--raw"])[0], "x".repeat(300));
+    assert_eq!(rows(&env, &["--raw", "--preview-length", "2"])[0], "xx…");
+}
+
+#[test]
+fn search_is_case_sensitive_unless_asked() {
+    let env = Env::new();
+    env.add("Hello World");
+    env.add("hello there");
+    env.add("unrelated");
+    assert_eq!(env.ok(&["search", "Hello"]), "1: Hello World\n");
+    assert_eq!(
+        env.ok(&["search", "-i", "HELLO"]),
+        "2: hello there\n1: Hello World\n"
+    );
+    assert_eq!(
+        env.ok(&["search", "-i", "--raw", "--reverse", "hello"]),
+        "Hello World\nhello there\n"
+    );
+    assert_eq!(
+        env.ok(&["search", "-i", "--use-index", "world"]),
+        "#2: Hello World\n"
+    );
+    assert_eq!(env.ok(&["search", "nothing"]), "");
+    assert!(env.fail(&["search"]).contains("usage"));
+}
+
+#[test]
+fn get_and_get_type() {
+    let env = Env::new();
+    let image = png(64, 32, 100);
+    let file = write_file(env.dir.path(), "a.png", &image);
+    env.ok(&["add-image", file.to_str().unwrap()]);
+    env.ok_with(&["add-image", "-"], &png(1, 1, 5));
+    env.add("text");
+    assert_eq!(env.ok(&["get-type", "@0"]), "text/plain\n");
+    assert_eq!(env.ok(&["get-type", "#2"]), "image/png\n");
+    assert_eq!(env.run_with(&["get", "1"], b"").stdout, image);
+    let row = &rows(&env, &[])[2];
+    assert!(row.starts_with("1: [[image/png; 133 B; 64 × 32 ("), "{row}");
+    assert!(env.fail(&["get", "99"]).contains("no entry with ID 99"));
+    assert!(env.fail(&["get", "@9"]).contains("no entry at position #9"));
+    assert!(env.fail(&["get", "x"]).contains("invalid entry 'x'"));
+}
+
+#[test]
+fn replace_keeps_text_exactly_and_merges_duplicates() {
+    let env = Env::new();
+    env.add("a");
+    env.add("b");
+    env.ok(&["fav", "1"]);
+    // Trailing whitespace survives replace even with ignore-trailing on.
+    assert_eq!(env.ok(&["replace", "1", "A  \n"]), "1\n");
+    assert_eq!(env.ok(&["get", "1"]), "A  \n");
+    assert_eq!(rows(&env, &[]), ["2: b", "1: ★ A  ↵"]);
+    // Replacing with another entry's content keeps that entry (with the mark).
+    assert_eq!(env.ok_with(&["replace", "1"], b"b"), "2\n");
+    assert_eq!(rows(&env, &[]), ["2: ★ b"]);
+    assert!(
+        env.fail(&["replace", "2", "  "])
+            .contains("whitespace only")
+    );
+
+    let file = write_file(env.dir.path(), "r.png", &png(5, 5, 0));
+    assert_eq!(
+        env.ok(&["replace-image", "@0", file.to_str().unwrap()]),
+        "2\n"
+    );
+    assert_eq!(env.ok(&["get-type", "2"]), "image/png\n");
+}
+
+#[test]
+fn merge_joins_text_and_selects_it() {
+    let env = Env::new();
+    env.add("one");
+    env.add("two");
+    assert_eq!(env.ok(&["merge", "1", "2"]), "3\n");
+    assert_eq!(env.ok(&["get", "@0"]), "one\ntwo");
+    assert_eq!(env.ok(&["merge", "--sep", ", ", "@2", "@1"]), "4\n");
+    assert_eq!(env.ok(&["get", "@0"]), "one, two");
+    env.ok_with(&["add-image"], &png(1, 1, 0));
+    assert!(
+        env.fail(&["merge", "@0", "@1"])
+            .contains("cannot merge image entry")
+    );
+    assert!(env.fail(&["merge", "1"]).contains("usage"));
+}
+
+#[test]
+fn favourites_and_delete() {
+    let env = Env::new();
+    for t in ["a", "b", "c", "d"] {
+        env.add(t);
+    }
+    env.ok(&["fav", "1", "@0"]);
+    assert_eq!(rows(&env, &["--favourites", "--raw"]), ["d", "a"]);
+    env.ok(&["unfav", "4"]);
+    assert_eq!(rows(&env, &["--favourites", "--raw"]), ["a"]);
+    // Positions are resolved before anything is deleted; favourites go too.
+    env.ok(&["delete", "@0", "@1", "1"]);
+    assert_eq!(rows(&env, &["--raw"]), ["b"]);
+    assert!(env.fail(&["delete", "1"]).contains("no entry with ID 1"));
+}
+
+#[test]
+fn histories() {
+    let env = Env::new();
+    let first = env.add("default entry");
+    assert_eq!(env.ok(&["get-history"]), "default\n");
+
+    env.ok(&["switch-history", "work"]);
+    assert_eq!(env.ok(&["get-history"]), "work\n");
+    assert_eq!(env.ok(&["list-histories"]), "default\nwork *\n");
+    assert_eq!(env.ok(&["list-histories", "--raw"]), "default\nwork\n");
+    let work = env.add("work entry");
+    // IDs are shared by all histories and only resolve in the active one.
+    assert_ne!(first, work);
+    assert!(env.fail(&["get", &first]).contains("in history 'work'"));
+
+    env.ok(&["rename-history", "job"]);
+    env.ok(&["rename-history", "job", "work2"]);
+    assert_eq!(env.ok(&["get-history"]), "work2\n");
+    assert!(
+        env.fail(&["rename-history", "default", "x"])
+            .contains("cannot be renamed")
+    );
+    assert!(
+        env.fail(&["rename-history", "default"])
+            .contains("already exists")
+    );
+    assert!(
+        env.fail(&["switch-history", "a/b"])
+            .contains("invalid history name")
+    );
+
+    // backup-item prints the new ID, then the matching one.
+    let copy = env.ok(&["backup-item", "@0", "archive"]);
+    assert_eq!(env.ok(&["backup-item", "@0", "archive"]), copy);
+    env.ok(&["switch-history", "archive"]);
+    assert_eq!(rows(&env, &[]), [format!("{}: work entry", copy.trim())]);
+}
+
+#[test]
+fn backup_empty_and_delete_histories() {
+    let env = Env::new();
+    env.add("text");
+    env.ok_with(&["add-image"], &png(2, 2, 0));
+    env.ok(&["fav", "@1"]);
+
+    env.ok(&["backup-history", "copy"]);
+    env.ok(&["backup-history", "--skip-images", "default", "textonly"]);
+    assert!(
+        env.fail(&["backup-history", "copy"])
+            .contains("already exists")
+    );
+    env.ok(&["switch-history", "textonly"]);
+    assert_eq!(rows(&env, &["--raw"]), ["text"]);
+    assert_eq!(rows(&env, &["--favourites"]).len(), 1, "the mark is copied");
+
+    env.ok(&["switch-history", "copy"]);
+    assert_eq!(env.ok(&["history-size"]), "2\n");
+    env.ok(&["empty"]);
+    assert_eq!(env.ok(&["history-size"]), "1\n", "favourite kept");
+    assert!(env.fail(&["delete-history"]).contains("has favourites"));
+    env.ok(&["empty", "--force"]);
+    assert_eq!(env.ok(&["history-size"]), "0\n");
+
+    // Deleting the active history falls back to the default one.
+    env.ok(&["delete-history"]);
+    assert_eq!(env.ok(&["get-history"]), "default\n");
+    assert!(
+        env.fail(&["delete-history", "textonly"])
+            .contains("has favourites")
+    );
+    env.ok(&["delete-history", "--force", "textonly"]);
+    assert!(
+        env.fail(&["delete-history", "--force"])
+            .contains("cannot be deleted")
+    );
+    assert!(
+        env.fail(&["delete-history", "nope"])
+            .contains("no history named 'nope'")
+    );
+    assert_eq!(env.ok(&["list-histories", "--raw"]), "default\n");
+}
+
+#[test]
+fn image_files_are_shared_and_released() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    let count = || std::fs::read_dir(&images).unwrap().count();
+    env.ok_with(&["add-image"], &png(2, 2, 50));
+    env.ok(&["backup-history", "copy"]);
+    assert_eq!(count(), 1);
+    env.ok(&["delete", "@0"]);
+    assert_eq!(count(), 1, "still used by 'copy'");
+    env.ok(&["delete-history", "copy"]);
+    assert_eq!(count(), 0);
+    std::fs::write(images.join("orphan.png"), b"x").unwrap();
+    env.ok(&["compact"]);
+    assert_eq!(count(), 0);
+}
+
+#[test]
+fn settings() {
+    let env = Env::new();
+    assert_eq!(
+        env.ok(&["settings"]),
+        "history-limit    500\npreview-length   160\nimages-support   on\n\
+         ignore-trailing  on\nmax-entry-size   off\n"
+    );
+    env.ok(&["history-limit", "25"]);
+    assert_eq!(env.ok(&["history-limit"]), "25\n");
+    env.ok(&["max-entry-size", "2k"]);
+    assert_eq!(env.ok(&["max-entry-size"]), "2 KiB\n");
+    for (name, bad) in [
+        ("history-limit", "0"),
+        ("history-limit", "off"),
+        ("preview-length", "-1"),
+        ("images-support", "yes"),
+        ("ignore-trailing", "1"),
+        ("max-entry-size", "big"),
+    ] {
+        env.fail(&[name, bad]);
+    }
+    assert!(env.fail(&["history-limit", "1", "2"]).contains("usage"));
+}
+
+#[test]
+fn history_limit_prunes_but_spares_favourites() {
+    let env = Env::new();
+    for i in 0..6 {
+        env.add(&format!("e{i}"));
+    }
+    env.ok(&["fav", "1"]);
+    env.ok(&["history-limit", "3"]);
+    assert_eq!(rows(&env, &["--raw"]), ["e5", "e4", "e3", "e0"]);
+    env.add("e6");
+    assert_eq!(rows(&env, &["--raw"]), ["e6", "e5", "e4", "e0"]);
+}
+
+#[test]
+fn ignore_trailing_off_keeps_whitespace() {
+    let env = Env::new();
+    env.ok(&["ignore-trailing", "off"]);
+    env.ok_with(&["add"], b"line\n");
+    env.add("line");
+    assert_eq!(env.ok(&["history-size"]), "2\n");
+    assert_eq!(env.ok(&["get", "1"]), "line\n");
+    // Whitespace-only text is skipped regardless.
+    env.fail(&["add", "\n\n"]);
+    // Back on: existing entries are rehashed, so both now match "line ".
+    env.ok(&["ignore-trailing", "on"]);
+    assert_eq!(env.ok(&["add", "line "]), "2\n");
+}
+
+#[test]
+fn images_support_and_max_entry_size() {
+    let env = Env::new();
+    env.ok(&["images-support", "off"]);
+    let out = env.run_with(&["add-image"], &png(1, 1, 0));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("image support is off"));
+    env.ok(&["images-support", "on"]);
+    env.ok(&["max-entry-size", "10"]);
+    assert!(
+        env.fail(&["add", "more than ten bytes"])
+            .contains("larger than max-entry-size")
+    );
+    env.ok(&["add", "short"]);
+    env.ok(&["max-entry-size", "off"]);
+    env.ok(&["add", "more than ten bytes"]);
+}
+
+#[test]
+fn capture_state_without_daemon() {
+    let env = Env::new();
+    assert_eq!(
+        env.ok(&["status"]),
+        "capture: enabled\ndaemon: not running\nhistory: default\n"
+    );
+    env.ok(&["pause"]);
+    assert!(env.ok(&["status"]).starts_with("capture: paused"));
+    env.ok(&["start"]);
+    assert!(env.ok(&["status"]).starts_with("capture: enabled"));
+    env.ok(&["stop"]);
+    env.ok(&["resume"]);
+    assert!(env.fail(&["quit"]).contains("not running"));
+    // select works without a daemon but warns that the clipboard is unchanged.
+    env.add("x");
+    let out = env.run_with(&["select", "@0"], b"");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("daemon is not running"));
+}
+
+#[test]
+fn completions() {
+    let env = Env::new();
+    assert!(
+        env.ok(&["completions", "zsh"])
+            .starts_with("#compdef saklasak")
+    );
+    assert!(
+        env.ok(&["completions", "fish"])
+            .contains("complete -c saklasak")
+    );
+    assert!(env.fail(&["completions", "bash"]).contains("zsh|fish"));
+}
+
+#[test]
+fn compact_reclaims_space() {
+    let env = Env::new();
+    for i in 0..200 {
+        env.ok_with(&["add"], format!("{i}{}", "y".repeat(4000)).as_bytes());
+    }
+    env.ok(&["empty"]);
+    let db = env.dir.path().join("data/saklasak.db");
+    env.ok(&["compact"]);
+    assert!(std::fs::metadata(db).unwrap().len() < 100 * 1024);
+}
