@@ -291,8 +291,8 @@ impl X11 {
                     &[owned.time],
                 )?;
                 answered = true;
-            } else if owned.targets.contains(&req.target) {
-                let data = owned.payload.data.clone();
+            } else if let Some(i) = owned.targets.iter().position(|&t| t == req.target) {
+                let data = owned.payload.data_for(&owned.payload.types[i]);
                 // TEXT asks the owner to pick an encoding; we answer UTF-8.
                 let ty = if req.target == self.atoms.TEXT {
                     self.atoms.UTF8_STRING

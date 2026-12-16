@@ -82,6 +82,28 @@ impl Payload {
             },
         }
     }
+
+    /// The bytes to send for type `ty`. X11's `STRING` is Latin-1 (ICCCM);
+    /// every other text type gets the stored UTF-8.
+    pub fn data_for(&self, ty: &str) -> Arc<[u8]> {
+        match ty {
+            "STRING" => Arc::from(to_latin1(&self.data)),
+            _ => self.data.clone(),
+        }
+    }
+}
+
+/// Encode UTF-8 text as Latin-1; characters outside it become `?`.
+pub fn to_latin1(utf8: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(utf8)
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+        .collect()
+}
+
+/// Decode Latin-1, where every byte is the code point of the same value.
+pub fn from_latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
 }
 
 /// A clipboard backend driven by the daemon's poll loop.
@@ -169,6 +191,7 @@ pub fn is_secret_hint(value: &[u8]) -> bool {
 /// Turn bytes read for a [`Choice`] into a clip.
 pub fn to_clip(choice: &Choice, data: Vec<u8>) -> Option<Clip> {
     match choice {
+        Choice::Text(t) if t == "STRING" => Some(Clip::Text(from_latin1(&data))),
         Choice::Text(_) => Some(Clip::Text(match String::from_utf8(data) {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -343,6 +366,21 @@ mod tests {
         assert!(!is_secret_hint(b"public"));
         let t = types(&["text/plain", CONCEALED_TYPE]);
         assert_eq!(choose(&t, &ALL, false), Choice::Sensitive);
+    }
+
+    #[test]
+    fn string_target_is_latin1() {
+        assert_eq!(from_latin1(b"caf\xe9"), "café");
+        assert_eq!(to_latin1("naïve ✓".as_bytes()), b"na\xefve ?");
+        let clip = to_clip(&Choice::Text("STRING".into()), b"\xc0 la carte".to_vec());
+        assert_eq!(clip, Some(Clip::Text("À la carte".into())));
+        // UTF-8 targets are not reinterpreted.
+        let clip = to_clip(&Choice::Text("UTF8_STRING".into()), "À".as_bytes().to_vec());
+        assert_eq!(clip, Some(Clip::Text("À".into())));
+
+        let p = Payload::new(&Clip::Text("café".into()));
+        assert_eq!(&*p.data_for("STRING"), b"caf\xe9");
+        assert_eq!(&*p.data_for("UTF8_STRING"), "café".as_bytes());
     }
 
     #[test]

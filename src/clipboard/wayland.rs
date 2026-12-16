@@ -84,7 +84,7 @@ impl State {
         if !p.types.iter().any(|t| t == mime) {
             return;
         }
-        let data = p.data.clone();
+        let data = p.data_for(mime);
         std::thread::spawn(move || {
             let _ = super::write_pipe(fd, &data, super::WRITE_TIMEOUT);
         });

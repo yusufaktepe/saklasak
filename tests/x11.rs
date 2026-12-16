@@ -9,3 +9,28 @@ fn display() -> Option<Xvfb> {
 }
 
 scenario_tests!(display());
+
+/// `STRING` is Latin-1 by the X11 conventions (ICCCM), unlike the UTF-8
+/// targets; old programs that only speak `STRING` must not see mojibake.
+#[test]
+fn string_target_is_latin1() {
+    use common::display::Display;
+    let Some(x) = display() else { return };
+    let env = common::Env::with_vars(x.vars());
+    let _daemon = env.daemon();
+
+    // Reading: a program that offers only STRING.
+    let source = x.copy(&env, b"caf\xe9 cr\xe8me", "STRING");
+    common::wait_until("the Latin-1 entry", || {
+        env.ok(&["history", "--raw"]).lines().next() == Some("café crème")
+    });
+    drop(source);
+
+    // Serving: STRING gets Latin-1 ('?' where it has no character), the
+    // UTF-8 targets get UTF-8.
+    env.add("naïve ✓");
+    common::wait_until("the new entry on the clipboard", || {
+        x.paste(&env, "UTF8_STRING").as_deref() == Some("naïve ✓".as_bytes())
+    });
+    assert_eq!(x.paste(&env, "STRING").as_deref(), Some(&b"na\xefve ?"[..]));
+}

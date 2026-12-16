@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and its copy of the content alive forever; writes give up after 10 s.
 - X11: finishing one large transfer no longer stalls another running to the
   same window.
+- X11 `STRING` text is read and served as Latin-1, as the X11 conventions
+  require, instead of as UTF-8; non-ASCII text from or to programs that only
+  speak `STRING` is no longer garbled. Characters outside Latin-1 are sent
+  as `?`.
 
 ### Changed
 - Settings and the pause flag are read in one query; the daemon issues far
