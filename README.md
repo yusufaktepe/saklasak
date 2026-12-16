@@ -21,25 +21,40 @@ history from the terminal or from scripts.
 
 ## Install
 
+### Pre-built binary
+
+Download the archive for your architecture (x86_64 or aarch64) from the
+[Releases](https://github.com/yusufaktepe/saklasak/releases) page, extract
+it, and put `saklasak` somewhere on your `PATH`, such as `~/.local/bin`.
+The binaries are static, with SQLite built in, so they run on any Linux
+distribution. Each archive also holds the shell completions and the systemd
+unit.
+
+### From source
+
 ```sh
 cargo build --release
 install -Dm755 target/release/saklasak ~/.local/bin/saklasak
 ```
 
-saklasak links the system SQLite (3.35 or newer). To compile SQLite in
-instead, build with `--features bundled-sqlite`.
+This needs Rust 1.88 or newer. saklasak links the system SQLite (3.35 or
+newer); to compile SQLite in instead, build with `--features bundled-sqlite`.
+
+### Run the daemon
 
 Start the daemon with your session, using the systemd user unit:
 
 ```sh
-install -Dm644 contrib/saklasak.service ~/.config/systemd/user/saklasak.service
-# edit ExecStart if the binary is not in /usr/bin
+# Run from the extracted archive or the source tree. The unit expects
+# /usr/bin/saklasak; this points it at ~/.local/bin instead.
+sed 's|/usr/bin/saklasak|%h/.local/bin/saklasak|' contrib/saklasak.service \
+  | install -Dm644 /dev/stdin ~/.config/systemd/user/saklasak.service
 systemctl --user enable --now saklasak.service
 ```
 
 Or put `saklasak daemon &` in your compositor or window manager autostart.
 
-Shell completions:
+### Shell completions
 
 ```sh
 saklasak completions zsh  > ~/.local/share/zsh/site-functions/_saklasak  # any dir on $fpath
