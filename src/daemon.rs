@@ -18,7 +18,6 @@ use anyhow::{Context, Result, bail};
 use crate::clipboard::{self, Backend, Event, Policy};
 use crate::ipc::Request;
 use crate::paths::Paths;
-use crate::settings;
 use crate::store::{self, Store};
 
 /// Log captures and skipped content (`saklasak daemon -v`).
@@ -111,7 +110,7 @@ impl Daemon {
     fn policy(&self) -> Result<Policy> {
         let s = self.store.settings()?;
         Ok(Policy {
-            capture: !settings::is_paused(&self.store.conn)?,
+            capture: !s.paused,
             images: s.images,
             max_size: s.max_entry_size,
         })
@@ -141,7 +140,7 @@ impl Daemon {
             }
             Event::Ignored(why) => verbose!("skipped: {why}"),
             Event::Emptied => {
-                if !settings::is_paused(&self.store.conn)? {
+                if !self.store.settings()?.paused {
                     self.publish_newest()?;
                 }
             }
@@ -217,6 +216,7 @@ fn bind(path: &Path) -> Result<UnixListener> {
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        check_socket_dir(dir)?;
     }
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
@@ -232,6 +232,31 @@ fn bind(path: &Path) -> Result<UnixListener> {
     };
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Refuse a socket directory where another user could replace the socket,
+/// such as a pre-created `/tmp/saklasak-UID` (the fallback when
+/// `XDG_RUNTIME_DIR` is unset). Accepted: a directory we own that only we
+/// can write to, or a sticky root-owned one like `/tmp`.
+fn check_socket_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir)?;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let others_can_write = meta.mode() & 0o022 != 0;
+    let sticky = meta.mode() & 0o1000 != 0;
+    let safe = match meta.uid() {
+        u if u == uid => !others_can_write,
+        0 => !others_can_write || sticky,
+        _ => false,
+    };
+    if !safe {
+        bail!(
+            "refusing to use socket directory {}: other users can write to it",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// Block SIGINT, SIGTERM and SIGHUP and return a signalfd that reports them.

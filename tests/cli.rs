@@ -120,7 +120,7 @@ fn history_flags() {
     );
     assert!(
         env.fail(&["history", "--preview-length", "0"])
-            .contains("positive number or off")
+            .contains("1 to 1000000000, or off")
     );
     assert!(env.fail(&["history", "extra"]).contains("usage"));
 }
@@ -451,4 +451,58 @@ fn compact_reclaims_space() {
     let db = env.dir.path().join("data/saklasak.db");
     env.ok(&["compact"]);
     assert!(std::fs::metadata(db).unwrap().len() < 100 * 1024);
+}
+
+#[test]
+fn numeric_settings_are_bounded() {
+    let env = Env::new();
+    env.add("kept");
+    // u64::MAX once wrapped to -1 in SQL and wiped the history.
+    assert!(
+        env.fail(&["history-limit", "18446744073709551615"])
+            .contains("1 to 1000000000")
+    );
+    assert!(
+        env.fail(&["preview-length", "1000000001"])
+            .contains("1 to 1000000000")
+    );
+    assert!(
+        env.fail(&["history", "--preview-length", "18446744073709551615"])
+            .contains("1 to")
+    );
+    env.ok(&["history-limit", "1000000000"]);
+    assert_eq!(env.ok(&["history-size"]), "1\n");
+}
+
+#[test]
+fn data_directory_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let env = Env::new();
+    env.add("secret-ish");
+    let data = env.dir.path().join("data");
+    assert_eq!(mode(&data), 0o700);
+    assert_eq!(mode(&data.join("images")), 0o700);
+
+    // A directory left world-readable by an older version is tightened.
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.ok(&["history-size"]);
+    assert_eq!(mode(&data), 0o700);
+}
+
+#[test]
+fn daemon_refuses_a_socket_directory_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let shared = env.dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let out = env
+        .command(common::BIN)
+        .args(["daemon"])
+        .env("SAKLASAK_SOCKET", shared.join("saklasak.sock"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("other users can write to it"));
 }

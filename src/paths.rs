@@ -33,10 +33,18 @@ impl Paths {
     }
 
     /// Build paths rooted at `data_dir`, creating the directories if needed.
+    ///
+    /// The data directory is private (mode 0700): clipboard history often
+    /// holds passwords that slipped past the sensitive-content check, tokens
+    /// and other secrets.
     pub fn new(data_dir: PathBuf, socket: PathBuf) -> Result<Self> {
         let images = data_dir.join("images");
-        std::fs::create_dir_all(&images)
-            .with_context(|| format!("cannot create {}", images.display()))?;
+        if let Some(parent) = data_dir.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        make_private_dir(&data_dir)?;
+        make_private_dir(&images)?;
         Ok(Self {
             database: data_dir.join("saklasak.db"),
             images,
@@ -44,6 +52,26 @@ impl Paths {
             data_dir,
         })
     }
+}
+
+/// Create `dir` with mode 0700, or remove group and other access from an
+/// existing one (created by an older version, for example).
+fn make_private_dir(dir: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let created = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    match created {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(e).with_context(|| format!("cannot create {}", dir.display()));
+        }
+        Err(_) => {}
+    }
+    let mode = std::fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))
+            .with_context(|| format!("cannot restrict access to {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 fn xdg_data_home() -> Result<PathBuf> {

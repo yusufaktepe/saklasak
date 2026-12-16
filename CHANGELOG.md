@@ -8,6 +8,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - README: installing the pre-built static binaries from GitHub releases.
 
+### Fixed
+- A huge `history-limit` (e.g. 18446744073709551615) wrapped around in SQL
+  and deleted the whole history; a huge `preview-length` broke listings.
+  Numeric settings now accept 1 to 1000000000.
+- The data directory was created world-readable. It is now private (0700),
+  and an existing directory is tightened on the next run.
+- The daemon refuses a socket directory other users can write to, such as a
+  pre-created `/tmp/saklasak-UID` when `XDG_RUNTIME_DIR` is unset.
+- Wayland: a paste target that never reads no longer keeps a writer thread
+  and its copy of the content alive forever; writes give up after 10 s.
+- X11: finishing one large transfer no longer stalls another running to the
+  same window.
+
+### Changed
+- Settings and the pause flag are read in one query; the daemon issues far
+  fewer queries per capture.
+
 ## [v0.1.0] - 2026-12-15
 
 ### Added

@@ -77,6 +77,8 @@ pub struct Settings {
     pub images: bool,
     pub ignore_trailing: bool,
     pub max_entry_size: Option<u64>,
+    /// Capture is paused (daemon state, set by `pause`/`resume`).
+    pub paused: bool,
 }
 
 impl Default for Settings {
@@ -87,22 +89,28 @@ impl Default for Settings {
             images: true,
             ignore_trailing: true,
             max_entry_size: None,
+            paused: false,
         }
     }
 }
 
 impl Settings {
-    /// Load all settings; unknown or malformed rows fall back to defaults.
+    /// Load all settings (and the pause flag) in one query; unknown or
+    /// malformed values fall back to defaults.
     pub fn load(conn: &Connection) -> Result<Self> {
         let mut s = Settings::default();
-        for d in DEFS {
-            let Some(raw) = get_raw(conn, d.name)? else {
+        let mut stmt = conn.prepare_cached("SELECT key, value FROM meta")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let (key, raw): (String, String) = (row.get(0)?, row.get(1)?);
+            if key == PAUSED {
+                s.paused = raw == "1";
+                continue;
+            }
+            let Some(value) = def(&key).and_then(|d| normalize(d, &raw).ok()) else {
                 continue;
             };
-            let Ok(value) = normalize(d, &raw) else {
-                continue;
-            };
-            match d.name {
+            match key.as_str() {
                 "history-limit" => s.history_limit = value.parse().unwrap_or(s.history_limit),
                 "preview-length" => s.preview_length = value.parse().ok(),
                 "images-support" => s.images = value == "on",
@@ -115,10 +123,14 @@ impl Settings {
     }
 }
 
+/// Largest value a numeric setting accepts. Values are passed to SQLite as
+/// signed integers, so the bound keeps them far from overflow.
+pub const MAX_NUMBER: u64 = 1_000_000_000;
+
 /// Validate `input` for setting `d` and return its canonical stored form.
 pub fn normalize(d: &Def, input: &str) -> Result<String> {
     let input = input.trim();
-    let positive = |s: &str| matches!(s.parse::<u64>(), Ok(n) if n > 0);
+    let positive = |s: &str| matches!(s.parse::<u64>(), Ok(n) if (1..=MAX_NUMBER).contains(&n));
     let value = match d.kind {
         Kind::Number if positive(input) => input.parse::<u64>()?.to_string(),
         Kind::NumberOrOff if input == "off" => "off".into(),
@@ -130,8 +142,13 @@ pub fn normalize(d: &Def, input: &str) -> Result<String> {
         },
         Kind::Switch if input == "on" || input == "off" => input.into(),
         Kind::Switch => bail!("{}: expected on or off", d.name),
-        Kind::Number => bail!("{}: expected a positive number", d.name),
-        Kind::NumberOrOff => bail!("{}: expected a positive number or off", d.name),
+        Kind::Number => bail!("{}: expected a number from 1 to {MAX_NUMBER}", d.name),
+        Kind::NumberOrOff => {
+            bail!(
+                "{}: expected a number from 1 to {MAX_NUMBER}, or off",
+                d.name
+            )
+        }
     };
     Ok(value)
 }
@@ -212,6 +229,9 @@ mod tests {
     fn rejects_bad_values() {
         assert!(normalize(def("history-limit").unwrap(), "0").is_err());
         assert!(normalize(def("history-limit").unwrap(), "off").is_err());
+        assert!(normalize(def("history-limit").unwrap(), "18446744073709551615").is_err());
+        assert!(normalize(def("preview-length").unwrap(), "1000000001").is_err());
+        assert!(normalize(def("preview-length").unwrap(), "1000000000").is_ok());
         assert!(normalize(def("images-support").unwrap(), "yes").is_err());
         assert!(normalize(def("max-entry-size").unwrap(), "lots").is_err());
     }
