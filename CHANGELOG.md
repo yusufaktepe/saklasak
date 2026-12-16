@@ -32,6 +32,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   copy no longer fills the daemon's memory and the database. Larger copies
   stay pasteable from their application. `max-entry-size off` restores the
   old behaviour.
+- Listings no longer read whole texts: the first 1024 characters of each
+  text are stored as a preview, and the entries table keeps the full text in
+  its last column. Listing a history holding a few multi-megabyte texts went
+  from about 115 ms to 4 ms. The database is upgraded on first use (schema
+  v2); restart the daemon after upgrading, since an older binary refuses the
+  new schema.
 
 ## [v0.1.0] - 2026-12-15
 

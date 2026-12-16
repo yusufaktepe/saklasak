@@ -11,6 +11,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
+/// Characters of each text entry stored in `entries.preview`, so listings
+/// never read the full text. Must match the literal in migration v2.
+pub const PREVIEW_CHARS: u64 = 1024;
+
 /// Schema migrations, in order. Index `i` upgrades version `i` to `i + 1`.
 const MIGRATIONS: &[&str] = &[
     // v1: initial schema.
@@ -47,6 +51,42 @@ const MIGRATIONS: &[&str] = &[
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) WITHOUT ROWID;
+    ",
+    // v2: rebuild entries with the text last and a stored preview before it.
+    // SQLite stores a row's columns in order and spills a large value into
+    // overflow pages, so any column after a large text could only be read by
+    // walking those pages: listing ten 5 MB entries took over 100 ms.
+    "
+    CREATE TABLE entries_v2 (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        history_id INTEGER NOT NULL REFERENCES histories(id) ON DELETE CASCADE,
+        kind       INTEGER NOT NULL,          -- 0 = text, 1 = image
+        mime       TEXT    NOT NULL,
+        path       TEXT,                      -- image file name, image entries only
+        hash       BLOB    NOT NULL,          -- 128-bit BLAKE3 for duplicate checks
+        size       INTEGER NOT NULL,          -- content size in bytes
+        width      INTEGER,
+        height     INTEGER,
+        favourite  INTEGER NOT NULL DEFAULT 0,
+        created    INTEGER NOT NULL,          -- unix time, seconds
+        seq        INTEGER NOT NULL,          -- ordering key, larger is newer
+        preview    TEXT,                      -- first PREVIEW_CHARS characters of text
+        text       TEXT                       -- last: may spill into overflow pages
+    );
+    INSERT INTO entries_v2 (id, history_id, kind, mime, path, hash, size, width, height,
+                            favourite, created, seq, preview, text)
+        SELECT id, history_id, kind, mime, path, hash, size, width, height,
+               favourite, created, seq, substr(text, 1, 1024), text
+        FROM entries;
+    -- Carry the AUTOINCREMENT counter over so deleted IDs are never reused.
+    DELETE FROM sqlite_sequence WHERE name = 'entries_v2';
+    INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'entries_v2', seq FROM sqlite_sequence WHERE name = 'entries';
+    DROP TABLE entries;
+    ALTER TABLE entries_v2 RENAME TO entries;
+    CREATE INDEX entries_order ON entries (history_id, seq);
+    CREATE INDEX entries_hash  ON entries (history_id, hash);
+    CREATE INDEX entries_path  ON entries (path) WHERE path IS NOT NULL;
     ",
 ];
 
@@ -161,6 +201,58 @@ pub fn vacuum(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_length_matches_migration() {
+        assert!(MIGRATIONS[1].contains(&format!("substr(text, 1, {PREVIEW_CHARS})")));
+    }
+
+    /// Upgrading a v1 database keeps rows, IDs and the ID counter, adds
+    /// previews and puts the text column last.
+    #[test]
+    fn migrates_v1_to_v2() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let long = "é".repeat(2000);
+        conn.execute_batch(&format!(
+            "INSERT INTO entries (history_id, kind, mime, text, hash, size, created, seq)
+             VALUES (1, 0, 'text/plain', 'short', x'00', 5, 0, 1),
+                    (1, 0, 'text/plain', '{long}', x'01', 4000, 0, 2),
+                    (1, 0, 'text/plain', 'deleted', x'02', 7, 0, 3);
+             DELETE FROM entries WHERE id = 3;"
+        ))
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(version(&conn).unwrap(), 2);
+        let rows: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id, preview, text FROM entries ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows[0], (1, "short".into(), "short".into()));
+        assert_eq!(rows[1].1.chars().count(), PREVIEW_CHARS as usize);
+        assert_eq!(rows[1].2, long);
+        let last: String = conn
+            .query_row(
+                "SELECT name FROM pragma_table_info('entries') ORDER BY cid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, "text");
+        // ID 3 was deleted before the upgrade and must not come back.
+        conn.execute(
+            "INSERT INTO entries (history_id, kind, mime, hash, size, created, seq)
+             VALUES (1, 0, 'text/plain', x'03', 0, 0, 4)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 4);
+    }
 
     #[test]
     fn migrates_and_creates_default_history() {

@@ -12,6 +12,7 @@ use std::str::FromStr;
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::db::PREVIEW_CHARS;
 use crate::format::now;
 use crate::images::{self, ImageStore};
 use crate::model::{Clip, EntryInfo, Kind, TEXT_MIME};
@@ -352,9 +353,9 @@ impl Store {
         // seq values are only compared within a history, so copying them
         // keeps the order.
         tx.execute(
-            "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
+            "INSERT INTO entries (history_id, kind, mime, preview, text, path, hash, size,
                                   width, height, favourite, created, seq)
-             SELECT ?1, kind, mime, text, path, hash, size, width, height,
+             SELECT ?1, kind, mime, preview, text, path, hash, size, width, height,
                     favourite, created, seq
              FROM entries WHERE history_id = ?2 AND (?3 = 0 OR kind = 0)
              ORDER BY seq",
@@ -408,7 +409,10 @@ impl Store {
         let stored = if let Some(id) = existing {
             match clip {
                 Clip::Text(t) => tx.execute(
-                    "UPDATE entries SET text = ?1, size = ?2, seq = ?3 WHERE id = ?4",
+                    &format!(
+                        "UPDATE entries SET text = ?1, preview = substr(?1, 1, {PREVIEW_CHARS}),
+                                size = ?2, seq = ?3 WHERE id = ?4"
+                    ),
                     params![t, t.len() as i64, seq, id],
                 )?,
                 Clip::Image { .. } => tx.execute(
@@ -461,9 +465,12 @@ impl Store {
     fn insert(&self, history: i64, clip: &Clip, hash: &[u8; 16], seq: i64) -> Result<()> {
         let c = self.columns(clip, hash)?;
         self.conn.execute(
-            "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
-                                  width, height, created, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            &format!(
+                "INSERT INTO entries (history_id, kind, mime, text, preview, path, hash, size,
+                                      width, height, created, seq)
+                 VALUES (?1, ?2, ?3, ?4, substr(?4, 1, {PREVIEW_CHARS}), ?5, ?6, ?7, ?8, ?9,
+                         ?10, ?11)"
+            ),
             params![
                 history,
                 c.kind as i64,
@@ -607,19 +614,33 @@ impl Store {
     /// Entries of `h`, newest first, with positions in the full history.
     pub fn list(&self, h: &History, q: &ListQuery) -> Result<Vec<EntryInfo>> {
         // A search needs the full text; a plain listing fetches only the
-        // characters the preview shows (+1 so truncation can be detected).
+        // characters the preview shows (+1 so truncation can be detected),
+        // from the stored preview when it is long enough.
         let chars: i64 = match (&q.contains, q.preview_chars) {
             (None, Some(n)) => n as i64 + 1,
             _ => -1,
         };
         let sql = format!(
-            "SELECT {ENTRY_COLUMNS}, pos, txt FROM (
-                 SELECT {ENTRY_COLUMNS},
-                        row_number() OVER (ORDER BY seq DESC) - 1 AS pos,
-                        CASE WHEN ?2 < 0 THEN text ELSE substr(text, 1, ?2) END AS txt
-                 FROM entries WHERE history_id = ?1)
-             WHERE (?3 = 0 OR favourite = 1) AND (?4 = 0 OR kind = 0)
-             ORDER BY pos"
+            // The window subquery must not touch `text`: SQLite copies every
+            // column it references into a temporary table, which would read
+            // each large text in full. The text is looked up afterwards.
+            "SELECT {cols}, w.pos,
+                    CASE WHEN ?2 < 0 THEN e.text
+                         -- No preview: written by an older daemon still running.
+                         WHEN ?2 <= {PREVIEW_CHARS}
+                              THEN coalesce(substr(e.preview, 1, ?2), substr(e.text, 1, ?2))
+                         ELSE substr(e.text, 1, ?2) END
+             FROM (SELECT id, row_number() OVER (ORDER BY seq DESC) - 1 AS pos,
+                          favourite, kind
+                   FROM entries WHERE history_id = ?1) w
+             JOIN entries e ON e.id = w.id
+             WHERE (?3 = 0 OR w.favourite = 1) AND (?4 = 0 OR w.kind = 0)
+             ORDER BY w.pos",
+            cols = ENTRY_COLUMNS
+                .split(", ")
+                .map(|c| format!("e.{c}"))
+                .collect::<Vec<_>>()
+                .join(", "),
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let searching = q.contains.is_some();
@@ -718,8 +739,12 @@ impl Store {
             old_paths = self.delete_where("id = ?1", [id])?;
             let seq = self.next_seq(h.id)?;
             tx.execute(
-                "UPDATE entries SET seq = ?1, favourite = favourite OR ?2,
-                        text = coalesce(?3, text), size = ?4 WHERE id = ?5",
+                &format!(
+                    "UPDATE entries SET seq = ?1, favourite = favourite OR ?2,
+                            text = coalesce(?3, text),
+                            preview = coalesce(substr(?3, 1, {PREVIEW_CHARS}), preview),
+                            size = ?4 WHERE id = ?5"
+                ),
                 params![
                     seq,
                     fav,
@@ -741,8 +766,11 @@ impl Store {
                 vec![tx.query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))?];
             let c = self.columns(clip, &hash)?;
             tx.execute(
-                "UPDATE entries SET kind = ?1, mime = ?2, text = ?3, path = ?4, hash = ?5,
-                        size = ?6, width = ?7, height = ?8 WHERE id = ?9",
+                &format!(
+                    "UPDATE entries SET kind = ?1, mime = ?2, text = ?3,
+                            preview = substr(?3, 1, {PREVIEW_CHARS}), path = ?4, hash = ?5,
+                            size = ?6, width = ?7, height = ?8 WHERE id = ?9"
+                ),
                 params![
                     c.kind as i64,
                     clip.mime(),
@@ -796,9 +824,9 @@ impl Store {
             None => {
                 // The row copy shares the image file, if any.
                 tx.execute(
-                    "INSERT INTO entries (history_id, kind, mime, text, path, hash, size,
-                                          width, height, favourite, created, seq)
-                     SELECT ?1, kind, mime, text, path, hash, size, width, height,
+                    "INSERT INTO entries (history_id, kind, mime, preview, text, path, hash,
+                                          size, width, height, favourite, created, seq)
+                     SELECT ?1, kind, mime, preview, text, path, hash, size, width, height,
                             favourite, created, ?2
                      FROM entries WHERE id = ?3",
                     params![dest.id, seq, id],
@@ -1134,6 +1162,56 @@ mod tests {
             ..Default::default()
         };
         assert!(s.list(&h, &q).unwrap().is_empty());
+    }
+
+    #[test]
+    fn previews_follow_content_and_length() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let preview = |chars: Option<u64>| -> Vec<String> {
+            let q = ListQuery {
+                preview_chars: chars,
+                ..Default::default()
+            };
+            s.list(&h, &q)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.text.unwrap())
+                .collect()
+        };
+        let long = "x".repeat(3000);
+        let a = add_text(&s, &h, &long);
+        // Within the stored preview, and beyond it (read from the text).
+        assert_eq!(preview(Some(10)), ["x".repeat(11)]);
+        assert_eq!(preview(Some(2000)), ["x".repeat(2001)]);
+        assert_eq!(preview(None), [long]);
+
+        // Replacing and re-adding keep the stored preview in step.
+        s.replace(&h, a.id, &Clip::Text("new text".into())).unwrap();
+        assert_eq!(preview(Some(100)), ["new text"]);
+        add_text(&s, &h, "other");
+        add_text(&s, &h, "new text  ");
+        assert_eq!(preview(Some(100)), ["new text", "other"]);
+
+        // A row without a preview (from an older daemon) falls back.
+        s.conn
+            .execute("UPDATE entries SET preview = NULL", [])
+            .unwrap();
+        assert_eq!(preview(Some(3)), ["new ", "othe"]);
+
+        // Copies carry the preview.
+        s.conn
+            .execute("UPDATE entries SET preview = substr(text, 1, 1024)", [])
+            .unwrap();
+        let copy = s.copy_history(&h, "copy", false).unwrap();
+        let q = ListQuery {
+            preview_chars: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.list(&copy, &q).unwrap()[0].text.as_deref(),
+            Some("new text")
+        );
     }
 
     #[test]
