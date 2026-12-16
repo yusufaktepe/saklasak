@@ -26,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as `?`.
 - A database written by a newer saklasak is refused instead of silently
   used; the version check only ran while migrating.
+- An image being added could be deleted, leaving a broken entry, if
+  `compact` ran or the daemon started at the same moment. Image cleanup now
+  holds the database write lock. Leftover temporary image files from a
+  crashed write are removed as well.
 
 ### Changed
 - Settings and the pause flag are read in one query; the daemon issues far

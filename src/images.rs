@@ -106,10 +106,27 @@ impl ImageStore {
 
     /// Delete a file; a missing file is not an error.
     pub fn remove(&self, name: &str) -> Result<()> {
-        match fs::remove_file(self.path(name)) {
+        self.remove_path(&self.path(name))
+    }
+
+    fn remove_path(&self, path: &std::path::Path) -> Result<()> {
+        match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+
+    /// Delete temporary files left by writes that never finished.
+    pub fn remove_temporary(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') && name.ends_with(".tmp") {
+                self.remove_path(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Names of all image files, excluding temporary files.

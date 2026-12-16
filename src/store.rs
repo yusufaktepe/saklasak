@@ -439,6 +439,7 @@ impl Store {
 
     /// Column values for `clip`. Image bytes are written to disk here, before
     /// any row refers to them, so a row never points at a missing file.
+    /// Callers must hold the write lock (see [`Store::release_images`]).
     fn columns<'a>(&self, clip: &'a Clip, hash: &[u8; 16]) -> Result<Columns<'a>> {
         Ok(match clip {
             Clip::Text(t) => Columns {
@@ -507,18 +508,30 @@ impl Store {
     }
 
     /// Remove image files that no entry references any more.
+    ///
+    /// Runs under the write lock: image files are only written while it is
+    /// held (see [`Store::columns`]), so another process cannot save a file
+    /// and point a new row at it between the check and the removal.
     fn release_images(&self, paths: &[Option<String>]) -> Result<()> {
+        if paths.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let tx = self.write_tx()?;
         for name in paths.iter().flatten() {
-            let used: bool = self.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
-                [name],
-                |r| r.get(0),
-            )?;
-            if !used {
+            if !self.image_used(name)? {
                 self.images.remove(name)?;
             }
         }
+        tx.commit()?;
         Ok(())
+    }
+
+    fn image_used(&self, name: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
+            [name],
+            |r| r.get(0),
+        )?)
     }
 
     /// Resolve an [`EntryRef`] to an entry ID in history `h`.
@@ -877,15 +890,16 @@ impl Store {
 
     /// Delete image files no entry references, and entries whose image file
     /// is missing. Returns (files removed, entries removed).
+    ///
+    /// Holds the write lock throughout, for the reason given in
+    /// [`Store::release_images`]; that also makes every temporary file left
+    /// in the image directory a leftover of a crashed write.
     pub fn cleanup_orphans(&self) -> Result<(usize, usize)> {
+        let tx = self.write_tx()?;
+        self.images.remove_temporary()?;
         let mut files = 0;
         for name in self.images.list()? {
-            let used: bool = self.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
-                [&name],
-                |r| r.get(0),
-            )?;
-            if !used {
+            if !self.image_used(&name)? {
                 self.images.remove(&name)?;
                 files += 1;
             }
@@ -903,6 +917,7 @@ impl Store {
                 .conn
                 .execute("DELETE FROM entries WHERE path = ?1", [name])?;
         }
+        tx.commit()?;
         Ok((files, rows))
     }
 }
@@ -1266,7 +1281,44 @@ mod tests {
             .find(|n| n != "stray.png")
             .unwrap();
         s.images.remove(&name).unwrap();
+        let tmp = s.images.path(".left.123.tmp");
+        std::fs::write(&tmp, b"x").unwrap();
         assert_eq!(s.cleanup_orphans().unwrap(), (1, 1));
         assert!(s.entry(img.id).is_err());
+        assert!(!tmp.exists(), "stale temporary file kept");
+    }
+
+    /// Cleanup in one process must not delete an image another process has
+    /// just written but not yet committed a row for.
+    #[test]
+    fn cleanup_waits_for_an_image_being_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
+        std::fs::create_dir(&images).unwrap();
+        let open = move || Store {
+            conn: crate::db::open(&db).unwrap(),
+            images: ImageStore::new(&images),
+        };
+        let writer = open();
+        let h = writer.active_history().unwrap();
+        let clip = image_clip(tiny_png()).unwrap();
+        let hash = content_hash(&clip, true);
+
+        // Midway through an add: the file is saved, its row not yet inserted.
+        let tx = writer.write_tx().unwrap();
+        let name = writer.columns(&clip, &hash).unwrap().path.unwrap();
+        let cleaner = {
+            let open = open.clone();
+            std::thread::spawn(move || open().cleanup_orphans().unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        writer.insert(h.id, &clip, &hash, 1).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(cleaner.join().unwrap(), (0, 0));
+        assert!(
+            writer.images.path(&name).exists(),
+            "image of a new entry was deleted"
+        );
     }
 }
