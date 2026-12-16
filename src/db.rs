@@ -152,17 +152,30 @@ fn version(conn: &Connection) -> Result<usize> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
 }
 
+/// Refuse a database written by a newer saklasak, whose schema this binary
+/// may misread or damage.
+fn check_not_newer(current: usize) -> Result<()> {
+    if current > MIGRATIONS.len() {
+        anyhow::bail!(
+            "database schema v{current} is newer than this saklasak supports (v{}); \
+             upgrade saklasak",
+            MIGRATIONS.len()
+        );
+    }
+    Ok(())
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
-    if version(conn)? >= MIGRATIONS.len() {
+    let current = version(conn)?;
+    check_not_newer(current)?;
+    if current == MIGRATIONS.len() {
         return Ok(());
     }
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
         // Re-read under the write lock: another process may have migrated.
         let current = version(conn)?;
-        if current > MIGRATIONS.len() {
-            anyhow::bail!("database schema v{current} is newer than this saklasak supports");
-        }
+        check_not_newer(current)?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
             conn.execute_batch(sql)
                 .with_context(|| format!("migration to v{}", i + 1))?;
@@ -264,5 +277,14 @@ mod tests {
         assert_eq!(name, "default");
         // Running again is a no-op.
         migrate(&conn).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_newer_schema() {
+        let conn = open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+            .unwrap();
+        let err = migrate(&conn).unwrap_err().to_string();
+        assert!(err.contains("newer than this saklasak supports"), "{err}");
     }
 }

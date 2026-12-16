@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   require, instead of as UTF-8; non-ASCII text from or to programs that only
   speak `STRING` is no longer garbled. Characters outside Latin-1 are sent
   as `?`.
+- A database written by a newer saklasak is refused instead of silently
+  used; the version check only ran while migrating.
 
 ### Changed
 - Settings and the pause flag are read in one query; the daemon issues far
@@ -36,8 +38,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   text are stored as a preview, and the entries table keeps the full text in
   its last column. Listing a history holding a few multi-megabyte texts went
   from about 115 ms to 4 ms. The database is upgraded on first use (schema
-  v2); restart the daemon after upgrading, since an older binary refuses the
-  new schema.
+  v2); restart the daemon after upgrading so new entries get previews.
 
 ## [v0.1.0] - 2026-12-15
 
