@@ -86,17 +86,21 @@ pub fn capture_survives_source_exit(d: &dyn Display) {
     let env = env(d);
     let _daemon = env.daemon();
     let mut source = d.copy(&env, b"hello world \n\n", TEXT);
-    // Trailing whitespace is stripped (ignore-trailing defaults to on).
-    wait_newest(&env, "hello world");
+    // Kept exactly, trailing whitespace included (ignore-trailing is off).
+    wait_until("the entry", || env.ok(&["history-size"]).trim() == "1");
+    assert_eq!(env.ok(&["get", "@0"]), "hello world \n\n");
     // The daemon took ownership, so the source lost it and exited.
     wait_until("the source to exit", || source.exited());
     drop(source);
-    wait_clipboard(d, &env, "hello world");
+    wait_clipboard(d, &env, "hello world \n\n");
     assert!(d.types(&env).iter().any(|t| t == "UTF8_STRING"));
 }
 
 pub fn duplicate_moves_to_top_and_keeps_id(d: &dyn Display) {
     let env = env(d);
+    // With ignore-trailing on, a copy differing only in trailing whitespace
+    // is a duplicate, and the trimmed text is what the daemon publishes.
+    env.ok(&["ignore-trailing", "on"]);
     let first = env.add("first");
     env.add("second");
     let _daemon = env.daemon();
@@ -114,7 +118,7 @@ pub fn large_text_round_trip(d: &dyn Display) {
     let text: String = (0..30_000)
         .map(|i| format!("line {i:05} of a large clipboard\n"))
         .collect();
-    let text = text.trim_end();
+    let text = text.as_str();
     let source = d.copy(&env, text.as_bytes(), TEXT);
     wait_until("the large entry", || {
         env.ok(&["history-size"]).trim() == "1"

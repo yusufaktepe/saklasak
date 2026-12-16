@@ -53,7 +53,7 @@ pub const DEFS: &[Def] = &[
     Def {
         name: "ignore-trailing",
         kind: Kind::Switch,
-        default: "on",
+        default: "off",
         help: "Strip trailing whitespace and ignore it in duplicate checks",
     },
     Def {
@@ -87,7 +87,9 @@ impl Default for Settings {
             history_limit: 500,
             preview_length: Some(160),
             images: true,
-            ignore_trailing: true,
+            // Off: the daemon republishes what it stores, so stripping would
+            // also change the live clipboard (patches lose their final newline).
+            ignore_trailing: false,
             // Guards against an accidental huge copy (a multi-gigabyte log in
             // an editor) filling the daemon's memory and the database.
             max_entry_size: Some(DEFAULT_MAX_ENTRY_SIZE),
@@ -180,6 +182,10 @@ pub fn set(conn: &Connection, d: &Def, input: &str) -> Result<()> {
 pub const ACTIVE_HISTORY: &str = "state.active-history";
 /// Key of the capture pause flag (`1` when paused).
 pub const PAUSED: &str = "state.paused";
+/// Present while text hashes must be recomputed for the current
+/// `ignore-trailing` value (set by a migration that changed its default).
+/// Must match the literal in migration v3.
+pub const REHASH_PENDING: &str = "state.rehash-pending";
 
 pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn

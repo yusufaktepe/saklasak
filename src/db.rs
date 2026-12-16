@@ -88,6 +88,12 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX entries_hash  ON entries (history_id, hash);
     CREATE INDEX entries_path  ON entries (path) WHERE path IS NOT NULL;
     ",
+    // v3: ignore-trailing now defaults to off. Hashes of text stored under
+    // the old default ignore trailing whitespace; flag them for recomputing,
+    // which needs BLAKE3 and so happens in Rust (Store::open).
+    "
+    INSERT OR REPLACE INTO meta (key, value) VALUES ('state.rehash-pending', '1');
+    ",
 ];
 
 /// Open (creating if needed) and migrate the database at `path`.
@@ -220,6 +226,11 @@ mod tests {
         assert!(MIGRATIONS[1].contains(&format!("substr(text, 1, {PREVIEW_CHARS})")));
     }
 
+    #[test]
+    fn rehash_key_matches_migration() {
+        assert!(MIGRATIONS[2].contains(&format!("'{}'", crate::settings::REHASH_PENDING)));
+    }
+
     /// Upgrading a v1 database keeps rows, IDs and the ID counter, adds
     /// previews and puts the text column last.
     #[test]
@@ -238,7 +249,7 @@ mod tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        assert_eq!(version(&conn).unwrap(), 2);
+        assert_eq!(version(&conn).unwrap(), MIGRATIONS.len());
         let rows: Vec<(i64, String, String)> = conn
             .prepare("SELECT id, preview, text FROM entries ORDER BY id")
             .unwrap()

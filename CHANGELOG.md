@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- `ignore-trailing` defaults to off. The daemon republishes what it stores,
+  so stripping trailing whitespace also changed the live clipboard: a copied
+  patch lost its final newline. Text is now kept exactly as copied;
+  `saklasak ignore-trailing on` restores the old behaviour. Duplicate-check
+  hashes are recomputed once on upgrade (schema v3).
+
 ## [v0.2.0] - 2026-12-16
 
 ### Added

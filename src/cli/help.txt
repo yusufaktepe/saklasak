@@ -76,7 +76,7 @@ Settings
                               Use off for full text.
   images-support [on|off]     Allow image capture and input (default on)
   ignore-trailing [on|off]    Strip trailing whitespace from new text and
-                              ignore it in duplicate checks (default on).
+                              ignore it in duplicate checks (default off).
                               Whitespace-only text is always skipped.
   max-entry-size [SIZE|off]   Skip larger entries, e.g. 10M (default 64M)
 

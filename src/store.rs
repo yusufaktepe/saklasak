@@ -191,18 +191,30 @@ pub struct Store {
 impl Store {
     /// Open the store at the configured paths.
     pub fn open(paths: &Paths) -> Result<Self> {
-        Ok(Self {
+        let store = Self {
             conn: crate::db::open(&paths.database)?,
             images: ImageStore::new(&paths.images),
-        })
+        };
+        store.finish_migration()?;
+        Ok(store)
+    }
+
+    /// Finish what a schema migration could not do in SQL.
+    fn finish_migration(&self) -> Result<()> {
+        if settings::get_raw(&self.conn, settings::REHASH_PENDING)?.is_some() {
+            self.rehash_text()?;
+        }
+        Ok(())
     }
 
     /// An in-memory database with images in `images_dir`; for tests.
     pub fn open_in_memory(images_dir: &std::path::Path) -> Result<Self> {
-        Ok(Self {
+        let store = Self {
             conn: crate::db::open_in_memory()?,
             images: ImageStore::new(images_dir),
-        })
+        };
+        store.finish_migration()?;
+        Ok(store)
     }
 
     /// Start a write transaction. `BEGIN IMMEDIATE` takes the write lock up
@@ -869,8 +881,14 @@ impl Store {
     /// Recompute text hashes after `ignore-trailing` changes, so duplicate
     /// checks follow the new setting.
     pub fn rehash_text(&self) -> Result<()> {
-        let s = self.settings()?;
         let tx = self.write_tx()?;
+        // Read under the write lock, so a concurrent change of the setting
+        // cannot leave hashes computed for the old value.
+        let s = self.settings()?;
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [settings::REHASH_PENDING],
+        )?;
         {
             let mut read = tx.prepare("SELECT id, text FROM entries WHERE kind = 0")?;
             let mut write = tx.prepare("UPDATE entries SET hash = ?1 WHERE id = ?2")?;
@@ -998,6 +1016,12 @@ mod tests {
     #[test]
     fn prepare_applies_settings() {
         let mut st = Settings::default();
+        assert!(!st.ignore_trailing, "ignore-trailing defaults to off");
+        assert_eq!(
+            prepare(Clip::Text("a \n".into()), &st, false),
+            Ok(Clip::Text("a \n".into()))
+        );
+        st.ignore_trailing = true;
         assert_eq!(
             prepare(Clip::Text(" \n\t".into()), &st, false),
             Err(Rejected::Blank)
@@ -1008,11 +1032,6 @@ mod tests {
         );
         assert_eq!(
             prepare(Clip::Text("a \n".into()), &st, true),
-            Ok(Clip::Text("a \n".into()))
-        );
-        st.ignore_trailing = false;
-        assert_eq!(
-            prepare(Clip::Text("a \n".into()), &st, false),
             Ok(Clip::Text("a \n".into()))
         );
         st.max_entry_size = Some(2);
@@ -1035,7 +1054,7 @@ mod tests {
         let foo = add_text(&s, &h, "foo");
         let bar = add_text(&s, &h, "bar");
         assert_eq!(ids(&s, &h), vec![bar.id, foo.id]);
-        let again = add_text(&s, &h, "foo\n");
+        let again = add_text(&s, &h, "foo");
         assert_eq!(
             again,
             Stored {
@@ -1049,7 +1068,6 @@ mod tests {
     #[test]
     fn trailing_whitespace_counts_when_setting_is_off() {
         let s = store();
-        set(&s.conn, def("ignore-trailing").unwrap(), "off").unwrap();
         let h = s.active_history().unwrap();
         let a = add_text(&s, &h, "foo");
         let b = add_text(&s, &h, "foo\n");
@@ -1059,6 +1077,44 @@ mod tests {
         s.rehash_text().unwrap();
         assert_eq!(add_text(&s, &h, "foo  ").id, b.id);
         assert_eq!(s.content(b.id).unwrap(), Clip::Text("foo".into()));
+    }
+
+    /// Hashes stored under the old default (ignore-trailing on) are
+    /// recomputed by the v3 upgrade, so exact copies are found again.
+    #[test]
+    fn upgrade_rehashes_for_the_new_default() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        set(&s.conn, def("ignore-trailing").unwrap(), "on").unwrap();
+        let st = s.settings().unwrap();
+        let old = s
+            .add(&h, &prepare(Clip::Text("x".into()), &st, false).unwrap())
+            .unwrap();
+        // replace keeps the whitespace but hashed it away.
+        s.replace(
+            &h,
+            old.id,
+            &prepare(Clip::Text("A \n".into()), &st, true).unwrap(),
+        )
+        .unwrap();
+        // The state migration v3 meets: setting unset, rehash flagged.
+        s.conn
+            .execute("DELETE FROM meta WHERE key = 'ignore-trailing'", [])
+            .unwrap();
+        settings::set_raw(&s.conn, settings::REHASH_PENDING, "1").unwrap();
+        s.finish_migration().unwrap();
+        assert!(
+            settings::get_raw(&s.conn, settings::REHASH_PENDING)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            add_text(&s, &h, "A \n"),
+            Stored {
+                id: old.id,
+                duplicate: true
+            }
+        );
     }
 
     #[test]
@@ -1205,6 +1261,8 @@ mod tests {
         s.replace(&h, a.id, &Clip::Text("new text".into())).unwrap();
         assert_eq!(preview(Some(100)), ["new text"]);
         add_text(&s, &h, "other");
+        // With ignore-trailing on, this re-add is a duplicate of "new text".
+        set(&s.conn, def("ignore-trailing").unwrap(), "on").unwrap();
         add_text(&s, &h, "new text  ");
         assert_eq!(preview(Some(100)), ["new text", "other"]);
 

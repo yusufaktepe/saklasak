@@ -34,7 +34,8 @@ fn bare_command_stores_piped_text_and_images() {
     let image = png(3, 2, 10);
     assert_eq!(env.ok_with(&[], &image), "2\n");
     assert_eq!(env.ok(&["get-type", "@0"]), "image/png\n");
-    assert_eq!(env.ok(&["get", "@1"]), "piped text");
+    // Stored exactly as piped (ignore-trailing is off).
+    assert_eq!(env.ok(&["get", "@1"]), "piped text\n");
     let out = env.run_with(&[], &[0xff, 0xfe, 0x00]);
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("neither UTF-8 text nor a supported image")
@@ -46,8 +47,8 @@ fn add_prints_ids_and_handles_duplicates() {
     let env = Env::new();
     assert_eq!(env.add("one"), "1");
     assert_eq!(env.add("two"), "2");
-    // A duplicate (ignoring trailing whitespace) keeps its ID and moves up.
-    assert_eq!(env.ok_with(&["add"], b"one \n\n"), "1\n");
+    // A duplicate keeps its ID and moves up.
+    assert_eq!(env.ok_with(&["add"], b"one"), "1\n");
     assert_eq!(rows(&env, &[]), ["1: one", "2: two"]);
     // Text starting with '-' after `--`.
     assert_eq!(env.ok(&["add", "--", "-dash"]), "3\n");
@@ -185,6 +186,7 @@ fn replace_keeps_text_exactly_and_merges_duplicates() {
     env.add("b");
     env.ok(&["fav", "1"]);
     // Trailing whitespace survives replace even with ignore-trailing on.
+    env.ok(&["ignore-trailing", "on"]);
     assert_eq!(env.ok(&["replace", "1", "A  \n"]), "1\n");
     assert_eq!(env.ok(&["get", "1"]), "A  \n");
     assert_eq!(rows(&env, &[]), ["2: b", "1: ★ A  ↵"]);
@@ -342,7 +344,7 @@ fn settings() {
     assert_eq!(
         env.ok(&["settings"]),
         "history-limit    500\npreview-length   160\nimages-support   on\n\
-         ignore-trailing  on\nmax-entry-size   64.0 MiB\n"
+         ignore-trailing  off\nmax-entry-size   64.0 MiB\n"
     );
     env.ok(&["history-limit", "25"]);
     assert_eq!(env.ok(&["history-limit"]), "25\n");
@@ -377,7 +379,8 @@ fn history_limit_prunes_but_spares_favourites() {
 #[test]
 fn ignore_trailing_off_keeps_whitespace() {
     let env = Env::new();
-    env.ok(&["ignore-trailing", "off"]);
+    // Off by default.
+    assert_eq!(env.ok(&["ignore-trailing"]), "off\n");
     env.ok_with(&["add"], b"line\n");
     env.add("line");
     assert_eq!(env.ok(&["history-size"]), "2\n");
