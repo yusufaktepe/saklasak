@@ -372,11 +372,14 @@ impl X11 {
         )?;
         if t.offset == end {
             let t = self.incr.remove(i);
-            // Stop watching the requestor's properties.
-            self.conn.change_window_attributes(
-                t.requestor,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
-            )?;
+            // Stop watching the requestor's properties, unless another
+            // transfer to the same window is still running.
+            if !self.incr.iter().any(|o| o.requestor == t.requestor) {
+                self.conn.change_window_attributes(
+                    t.requestor,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+                )?;
+            }
         } else {
             t.offset = end;
             t.last_activity = Instant::now();

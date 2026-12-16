@@ -10,7 +10,6 @@
 //! be watched natively; the X11 backend on XWayland is the fallback there.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 use anyhow::{Context, Result, bail};
@@ -78,7 +77,8 @@ impl State {
     }
 
     /// A paste target asked for our content in `mime`; write it from a
-    /// short-lived thread so a slow reader never blocks the daemon.
+    /// short-lived thread so a slow reader never blocks the daemon, and with
+    /// a deadline so a reader that never reads cannot keep the thread alive.
     fn on_send(&self, mime: &str, fd: OwnedFd) {
         let Some(p) = &self.payload else { return };
         if !p.types.iter().any(|t| t == mime) {
@@ -86,7 +86,7 @@ impl State {
         }
         let data = p.data.clone();
         std::thread::spawn(move || {
-            let _ = std::fs::File::from(fd).write_all(&data);
+            let _ = super::write_pipe(fd, &data, super::WRITE_TIMEOUT);
         });
     }
 }

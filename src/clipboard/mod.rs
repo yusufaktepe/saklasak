@@ -248,9 +248,14 @@ pub fn read_pipe(
 
 /// Wait until `fd` is readable or `timeout` passes. Returns readiness.
 pub fn wait_readable(fd: std::os::fd::RawFd, timeout: Duration) -> Result<bool> {
+    wait_fd(fd, libc::POLLIN, timeout)
+}
+
+/// Wait until `fd` reports one of `events` or `timeout` passes.
+fn wait_fd(fd: std::os::fd::RawFd, events: libc::c_short, timeout: Duration) -> Result<bool> {
     let mut pfd = libc::pollfd {
         fd,
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
     let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
@@ -264,6 +269,39 @@ pub fn wait_readable(fd: std::os::fd::RawFd, timeout: Duration) -> Result<bool> 
         return Err(err.into());
     }
     Ok(n > 0)
+}
+
+/// How long a paste target may take to read what saklasak sends.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Write all of `data` to a pipe, giving up after `timeout` so a reader that
+/// stalls cannot hold the writer (and its copy of the data) forever.
+pub fn write_pipe(fd: std::os::fd::OwnedFd, data: &[u8], timeout: Duration) -> Result<()> {
+    use std::io::Write;
+    let raw = fd.as_raw_fd();
+    // SAFETY: fcntl on a descriptor we own.
+    unsafe {
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let mut file = std::fs::File::from(fd);
+    let deadline = Instant::now() + timeout;
+    let mut rest = data;
+    while !rest.is_empty() {
+        match file.write(rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    bail!("paste target stopped reading");
+                }
+                wait_fd(raw, libc::POLLOUT, left)?;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -305,5 +343,23 @@ mod tests {
         assert!(!is_secret_hint(b"public"));
         let t = types(&["text/plain", CONCEALED_TYPE]);
         assert_eq!(choose(&t, &ALL, false), Choice::Sensitive);
+    }
+
+    #[test]
+    fn pipe_writes_finish_or_time_out() {
+        // A reader that drains the pipe gets everything.
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let data = vec![7u8; 1 << 20];
+        let expected = data.clone();
+        let t = std::thread::spawn(move || write_pipe(writer.into(), &data, WRITE_TIMEOUT));
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap();
+        t.join().unwrap().unwrap();
+        assert_eq!(got, expected);
+
+        // A reader that never reads makes the write give up.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let err = write_pipe(writer.into(), &[0; 1 << 20], Duration::from_millis(100));
+        assert!(err.is_err());
     }
 }
