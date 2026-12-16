@@ -98,7 +98,7 @@ to print it, or `saklasak settings` to list them all.
 | `preview-length`  | 160     | Characters of text shown in listings, or `off` |
 | `images-support`  | on      | Capture and accept images |
 | `ignore-trailing` | on      | Strip trailing whitespace from new text and ignore it when checking for duplicates. `replace` keeps text exactly as given |
-| `max-entry-size`  | off     | Skip entries larger than this size, e.g. `10M` |
+| `max-entry-size`  | 64M     | Skip entries larger than this size, e.g. `10M`, or `off`. Larger copies stay pasteable from their app but are not stored |
 
 Whitespace-only text is never stored.
 

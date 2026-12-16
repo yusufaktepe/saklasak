@@ -104,5 +104,5 @@ complete -c saklasak -n '__fish_seen_subcommand_from daemon' -s v -l verbose -d 
 complete -c saklasak -n '__saklasak_at images-support 1; or __saklasak_at ignore-trailing 1' -a 'on off'
 complete -c saklasak -n '__saklasak_at preview-length 1' -a 'off 80 160 320'
 complete -c saklasak -n '__saklasak_at history-limit 1' -a '100 250 500 1000'
-complete -c saklasak -n '__saklasak_at max-entry-size 1' -a 'off 1M 10M 50M'
+complete -c saklasak -n '__saklasak_at max-entry-size 1' -a 'off 1M 10M 64M 256M'
 complete -c saklasak -n '__saklasak_at completions 1' -a 'zsh fish'

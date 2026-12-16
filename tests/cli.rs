@@ -342,7 +342,7 @@ fn settings() {
     assert_eq!(
         env.ok(&["settings"]),
         "history-limit    500\npreview-length   160\nimages-support   on\n\
-         ignore-trailing  on\nmax-entry-size   off\n"
+         ignore-trailing  on\nmax-entry-size   64.0 MiB\n"
     );
     env.ok(&["history-limit", "25"]);
     assert_eq!(env.ok(&["history-limit"]), "25\n");
@@ -505,4 +505,17 @@ fn daemon_refuses_a_socket_directory_others_can_write() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("other users can write to it"));
+}
+
+#[test]
+fn entries_over_64_mib_are_skipped_by_default() {
+    let env = Env::new();
+    let big = vec![b'x'; (64 << 20) + 1];
+    let out = env.run_with(&["add"], &big);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("larger than max-entry-size"));
+    env.ok_with(&["add"], &big[..64 << 20]);
+    assert_eq!(env.ok(&["history-size"]), "1\n");
+    env.ok(&["max-entry-size", "off"]);
+    assert_eq!(env.ok(&["max-entry-size"]), "off\n");
+    env.ok_with(&["add"], &big);
 }

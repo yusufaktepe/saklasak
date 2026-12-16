@@ -59,7 +59,7 @@ pub const DEFS: &[Def] = &[
     Def {
         name: "max-entry-size",
         kind: Kind::SizeOrOff,
-        default: "off",
+        default: "64M",
         help: "Skip entries larger than this size",
     },
 ];
@@ -88,7 +88,9 @@ impl Default for Settings {
             preview_length: Some(160),
             images: true,
             ignore_trailing: true,
-            max_entry_size: None,
+            // Guards against an accidental huge copy (a multi-gigabyte log in
+            // an editor) filling the daemon's memory and the database.
+            max_entry_size: Some(DEFAULT_MAX_ENTRY_SIZE),
             paused: false,
         }
     }
@@ -122,6 +124,9 @@ impl Settings {
         Ok(s)
     }
 }
+
+/// Default `max-entry-size`: 64 MiB.
+pub const DEFAULT_MAX_ENTRY_SIZE: u64 = 64 << 20;
 
 /// Largest value a numeric setting accepts. Values are passed to SQLite as
 /// signed integers, so the bound keeps them far from overflow.
@@ -157,8 +162,8 @@ pub fn normalize(d: &Def, input: &str) -> Result<String> {
 pub fn display(conn: &Connection, d: &Def) -> Result<String> {
     let raw = get_raw(conn, d.name)?.and_then(|r| normalize(d, &r).ok());
     let value = raw.unwrap_or_else(|| d.default.to_string());
-    Ok(match (d.kind, value.parse::<u64>()) {
-        (Kind::SizeOrOff, Ok(n)) => format_size(n),
+    Ok(match (d.kind, parse_size(&value)) {
+        (Kind::SizeOrOff, Some(n)) => format_size(n),
         _ => value,
     })
 }
@@ -234,5 +239,13 @@ mod tests {
         assert!(normalize(def("preview-length").unwrap(), "1000000000").is_ok());
         assert!(normalize(def("images-support").unwrap(), "yes").is_err());
         assert!(normalize(def("max-entry-size").unwrap(), "lots").is_err());
+        assert_eq!(
+            normalize(
+                def("max-entry-size").unwrap(),
+                def("max-entry-size").unwrap().default
+            )
+            .unwrap(),
+            DEFAULT_MAX_ENTRY_SIZE.to_string()
+        );
     }
 }

@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Settings and the pause flag are read in one query; the daemon issues far
   fewer queries per capture.
+- `max-entry-size` defaults to 64M instead of off, so an accidental huge
+  copy no longer fills the daemon's memory and the database. Larger copies
+  stay pasteable from their application. `max-entry-size off` restores the
+  old behaviour.
 
 ## [v0.1.0] - 2026-12-15
 

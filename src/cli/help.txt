@@ -78,7 +78,7 @@ Settings
   ignore-trailing [on|off]    Strip trailing whitespace from new text and
                               ignore it in duplicate checks (default on).
                               Whitespace-only text is always skipped.
-  max-entry-size [SIZE|off]   Skip larger entries, e.g. 10M (default off)
+  max-entry-size [SIZE|off]   Skip larger entries, e.g. 10M (default 64M)
 
 Maintenance
   compact                     Remove unused image files and rebuild the
