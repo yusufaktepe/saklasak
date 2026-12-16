@@ -1,14 +1,16 @@
 # systemd user unit for the saklasak daemon.
 # Install:  cp saklasak.service ~/.config/systemd/user/
 #           systemctl --user enable --now saklasak.service
-# Adjust ExecStart if saklasak is not in /usr/bin (e.g. %h/.cargo/bin/saklasak).
+# Expects saklasak in ~/.local/bin (%h is your home directory); adjust
+# ExecStart if it is elsewhere, e.g. %h/.cargo/bin/saklasak after
+# cargo install, or /usr/bin/saklasak for a system install.
 [Unit]
 Description=saklasak clipboard history daemon
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/saklasak daemon
+ExecStart=%h/.local/bin/saklasak daemon
 Restart=on-failure
 RestartSec=2
 

@@ -33,22 +33,26 @@ unit.
 ### From source
 
 ```sh
-cargo build --release
-install -Dm755 target/release/saklasak ~/.local/bin/saklasak
+cargo install --locked --path .
 ```
 
-This needs Rust 1.88 or newer. saklasak links the system SQLite (3.35 or
-newer); to compile SQLite in instead, build with `--features bundled-sqlite`.
+This builds a release binary and installs it in cargo's `bin` directory
+(`~/.cargo/bin`, or `$CARGO_HOME/bin` when `CARGO_HOME` is set); run it
+again after updating the source, and `cargo uninstall saklasak` removes it.
+It needs Rust 1.88 or newer. saklasak links the system
+SQLite (3.35 or newer); to compile SQLite in instead, add
+`--features bundled-sqlite`.
 
 ### Run the daemon
 
 Start the daemon with your session, using the systemd user unit:
 
 ```sh
-# Run from the extracted archive or the source tree. The unit expects
-# /usr/bin/saklasak; this points it at ~/.local/bin instead.
-sed 's|/usr/bin/saklasak|%h/.local/bin/saklasak|' contrib/saklasak.service \
-  | install -Dm644 /dev/stdin ~/.config/systemd/user/saklasak.service
+# Run from the extracted archive or the source tree. The unit's ExecStart
+# is set to wherever saklasak is installed, as found on your PATH.
+bin=$(command -v saklasak) &&
+  sed "s|^ExecStart=.*|ExecStart=$bin daemon|" contrib/saklasak.service |
+  install -Dm644 /dev/stdin ~/.config/systemd/user/saklasak.service
 systemctl --user enable --now saklasak.service
 ```
 

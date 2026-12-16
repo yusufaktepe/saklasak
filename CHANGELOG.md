@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The README installs from source with `cargo install --locked --path .`,
+  into cargo's `bin` directory (honouring `CARGO_HOME`), and its systemd
+  step sets the unit's `ExecStart` to wherever `saklasak` is found on
+  `PATH`. The unit's default is now `~/.local/bin/saklasak` instead of
+  `/usr/bin/saklasak`.
+
 ## [v0.2.1] - 2026-12-16
 
 ### Changed
