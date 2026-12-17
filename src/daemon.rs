@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::clipboard::{self, Backend, Event, Policy};
 use crate::ipc::Request;
+use crate::model::Clip;
 use crate::paths::Paths;
 use crate::store::{self, Store};
 
@@ -151,11 +152,14 @@ impl Daemon {
     }
 
     /// Publish the newest entry of the active history, if there is one,
-    /// also as the primary selection when `primary` is set.
+    /// also as the primary selection when `primary` is set and the entry is
+    /// text. Middle-click pastes into text fields and terminals, so an image
+    /// there would only replace the highlighted text with nothing to paste.
     fn publish_newest(&mut self, primary: bool) -> Result<()> {
         let h = self.store.active_history()?;
         if let Some(id) = self.store.top(&h)? {
             let clip = self.store.content(id)?;
+            let primary = primary && matches!(clip, Clip::Text(_));
             self.backend.publish(&clip, primary)?;
             verbose!(
                 "published entry {id} from history '{}'{}",

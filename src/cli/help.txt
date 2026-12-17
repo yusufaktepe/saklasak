@@ -86,8 +86,8 @@ Settings
   set-primary [on|off]        Commands that change the clipboard (select,
                               add, piped input...) also set the primary
                               selection, pasted with the middle mouse button
-                              (default off). Copies made in other apps leave
-                              it alone.
+                              (default off). Images and copies made in other
+                              apps leave it alone.
 
 Maintenance
   compact                     Remove unused image files and rebuild the

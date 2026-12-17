@@ -291,6 +291,14 @@ pub fn primary_selection_follows_commands(d: &dyn Display) {
     settle();
     assert_eq!(d.paste_primary(&env).as_deref(), Some("first"));
 
+    // An image goes to the clipboard only; middle-click pastes text.
+    env.ok_with(&["add-image"], &png(4, 4, 0));
+    wait_until("the image on the clipboard", || {
+        d.types(&env).iter().any(|t| t == "image/png")
+    });
+    settle();
+    assert_eq!(d.paste_primary(&env).as_deref(), Some("first"));
+
     // Emptying the history releases both.
     env.ok(&["empty"]);
     wait_primary(d, &env, None);

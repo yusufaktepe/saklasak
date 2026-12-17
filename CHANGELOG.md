@@ -14,7 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `set-primary on` makes commands that change the clipboard (`select`,
   `add`, piped input, `merge`, `switch-history`, …) also set the primary
   selection, pasted with the middle mouse button, on X11 and Wayland. Off
-  by default; copies made in other apps never touch it.
+  by default. Only text is set there: images, and copies made in other
+  apps, never touch it.
 
 ### Fixed
 - `switch-history` to the history already active republished its newest
