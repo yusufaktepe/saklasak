@@ -25,7 +25,8 @@ macro_rules! scenario_tests {
             cli_changes_publish,
             pause_skips_capture,
             sensitive_content_is_skipped,
-            non_secret_hint_is_captured
+            non_secret_hint_is_captured,
+            primary_selection_follows_commands
         );
     };
     ($setup:expr; $($name:ident),+) => {
@@ -245,4 +246,43 @@ pub fn non_secret_hint_is_captured(d: &dyn Display) {
     let _daemon = env.daemon();
     let _source = d.offer_secret("visible", "public");
     wait_newest(&env, "visible");
+}
+
+/// Wait until the primary selection holds `text` (`None`: nobody owns it).
+fn wait_primary(d: &dyn Display, env: &Env, text: Option<&str>) {
+    wait_until(&format!("the primary selection to hold {text:?}"), || {
+        d.paste_primary(env).as_deref() == text
+    });
+}
+
+pub fn primary_selection_follows_commands(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    // Off by default: commands change only the clipboard.
+    env.add("first");
+    wait_clipboard(d, &env, "first");
+    settle();
+    assert_eq!(d.paste_primary(&env), None);
+
+    env.ok(&["set-primary", "on"]);
+    env.add("second");
+    wait_clipboard(d, &env, "second");
+    wait_primary(d, &env, Some("second"));
+
+    // A copy made in another app changes the clipboard only.
+    let source = d.copy(&env, b"copied", TEXT);
+    wait_newest(&env, "copied");
+    drop(source);
+    wait_clipboard(d, &env, "copied");
+    assert_eq!(d.paste_primary(&env).as_deref(), Some("second"));
+
+    // Selecting an older entry sets both.
+    env.ok(&["select", "1"]);
+    wait_clipboard(d, &env, "first");
+    wait_primary(d, &env, Some("first"));
+
+    // Emptying the history releases both.
+    env.ok(&["empty"]);
+    wait_primary(d, &env, None);
+    wait_until("the clipboard to be empty", || d.paste_text(&env).is_none());
 }

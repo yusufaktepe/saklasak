@@ -25,6 +25,9 @@ pub trait Display {
     /// Own the clipboard with `text`, marked by a password-manager hint.
     fn offer_secret(&self, text: &str, hint: &str) -> SecretSource;
 
+    /// Paste the primary selection as text; `None` when nothing owns it.
+    fn paste_primary(&self, env: &Env) -> Option<String>;
+
     fn paste_text(&self, env: &Env) -> Option<String> {
         self.paste(env, "text/plain;charset=utf-8")
             .map(|b| String::from_utf8(b).unwrap())
@@ -138,6 +141,12 @@ impl Display for Xvfb {
         output(cmd)
     }
 
+    fn paste_primary(&self, env: &Env) -> Option<String> {
+        let mut cmd = env.command("xclip");
+        cmd.args(["-o", "-selection", "primary", "-t", "UTF8_STRING"]);
+        output(cmd).map(|b| String::from_utf8(b).unwrap())
+    }
+
     fn types(&self, env: &Env) -> Vec<String> {
         let out = self.paste(env, "TARGETS").unwrap_or_default();
         String::from_utf8_lossy(&out)
@@ -233,6 +242,17 @@ impl Display for Sway {
         let mut cmd = env.command("wl-paste");
         cmd.args(["--no-newline", "--type", mime]);
         output(cmd)
+    }
+
+    fn paste_primary(&self, env: &Env) -> Option<String> {
+        let mut cmd = env.command("wl-paste");
+        cmd.args([
+            "--primary",
+            "--no-newline",
+            "--type",
+            "text/plain;charset=utf-8",
+        ]);
+        output(cmd).map(|b| String::from_utf8(b).unwrap())
     }
 
     fn types(&self, env: &Env) -> Vec<String> {

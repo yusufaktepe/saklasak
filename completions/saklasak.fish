@@ -27,7 +27,7 @@ set -l commands history search select get get-type get-path history-size add add
     replace replace-image merge fav unfav delete list-histories get-history \
     switch-history rename-history backup-item backup-history empty delete-history \
     daemon pause resume stop start status quit settings history-limit preview-length \
-    images-support ignore-trailing max-entry-size compact completions help
+    images-support ignore-trailing max-entry-size set-primary compact completions help
 
 complete -c saklasak -f
 complete -c saklasak -n "not __fish_seen_subcommand_from $commands" -s h -l help -d 'Show help'
@@ -68,6 +68,7 @@ complete -c saklasak -n $top -a preview-length -d 'Preview length in characters'
 complete -c saklasak -n $top -a images-support -d 'Image capture on or off'
 complete -c saklasak -n $top -a ignore-trailing -d 'Trailing whitespace handling'
 complete -c saklasak -n $top -a max-entry-size -d 'Largest entry stored'
+complete -c saklasak -n $top -a set-primary -d 'Also set the primary selection'
 complete -c saklasak -n $top -a compact -d 'Reclaim database space'
 complete -c saklasak -n $top -a completions -d 'Print a completion script'
 
@@ -104,7 +105,7 @@ complete -c saklasak -n '__fish_seen_subcommand_from empty delete-history' -l fo
 complete -c saklasak -n '__fish_seen_subcommand_from daemon' -s v -l verbose -d 'Log captures'
 
 # Setting values.
-complete -c saklasak -n '__saklasak_at images-support 1; or __saklasak_at ignore-trailing 1' -a 'on off'
+complete -c saklasak -n '__saklasak_at images-support 1; or __saklasak_at ignore-trailing 1; or __saklasak_at set-primary 1' -a 'on off'
 complete -c saklasak -n '__saklasak_at preview-length 1' -a 'off 80 160 320'
 complete -c saklasak -n '__saklasak_at history-limit 1' -a '100 250 500 1000'
 complete -c saklasak -n '__saklasak_at max-entry-size 1' -a 'off 1M 10M 64M 256M'

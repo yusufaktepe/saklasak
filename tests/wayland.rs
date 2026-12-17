@@ -23,6 +23,9 @@ impl Display for WithProtocol {
     fn paste(&self, env: &common::Env, mime: &str) -> Option<Vec<u8>> {
         self.sway.paste(env, mime)
     }
+    fn paste_primary(&self, env: &common::Env) -> Option<String> {
+        self.sway.paste_primary(env)
+    }
     fn types(&self, env: &common::Env) -> Vec<String> {
         self.sway.types(env)
     }

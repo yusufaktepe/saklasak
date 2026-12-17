@@ -25,15 +25,20 @@ trait OfferOps {
     fn receive(&self, mime: &str, fd: BorrowedFd);
 }
 
-/// The per-protocol clipboard controller: one data device plus the source
-/// saklasak currently offers, if any.
+/// The per-protocol clipboard controller: one data device plus the sources
+/// saklasak currently offers as the selection and the primary selection.
 trait ControlOps {
     /// Create a new source offering `types` and make it the selection.
     fn publish(&mut self, types: &[String], qh: &QueueHandle<State>);
-    /// Withdraw our source.
+    /// Create a new source offering `types` and make it the primary
+    /// selection. False when the bound protocol version lacks it.
+    fn publish_primary(&mut self, types: &[String], qh: &QueueHandle<State>) -> bool;
+    /// Withdraw our sources.
     fn clear(&mut self);
-    /// Whether one of our sources is the selection.
+    /// Whether one of our sources is the selection or primary selection.
     fn owns(&self) -> bool;
+    /// Whether the source with this ID is our primary selection source.
+    fn is_primary(&self, id: &ObjectId) -> bool;
     /// Forget the source with this ID after the compositor cancelled it.
     fn cancelled(&mut self, id: &ObjectId);
 }
@@ -56,6 +61,8 @@ pub(super) struct State {
     pending: Option<Pending>,
     /// Content served while we own the selection.
     payload: Option<Payload>,
+    /// Content served while we own the primary selection.
+    primary_payload: Option<Payload>,
     /// The compositor destroyed the data device.
     finished: bool,
 }
@@ -79,8 +86,13 @@ impl State {
     /// A paste target asked for our content in `mime`; write it from a
     /// short-lived thread so a slow reader never blocks the daemon, and with
     /// a deadline so a reader that never reads cannot keep the thread alive.
-    fn on_send(&self, mime: &str, fd: OwnedFd) {
-        let Some(p) = &self.payload else { return };
+    fn on_send(&self, mime: &str, fd: OwnedFd, primary: bool) {
+        let payload = if primary {
+            &self.primary_payload
+        } else {
+            &self.payload
+        };
+        let Some(p) = payload else { return };
         if !p.types.iter().any(|t| t == mime) {
             return;
         }
@@ -92,6 +104,8 @@ impl State {
 }
 
 mod ext {
+    /// Device version that added `set_primary_selection`.
+    const PRIMARY_SINCE: u32 = 1;
     use device::ExtDataControlDeviceV1 as Device;
     use manager::ExtDataControlManagerV1 as Manager;
     use offer::ExtDataControlOfferV1 as Offer;
@@ -105,6 +119,8 @@ mod ext {
 }
 
 mod wlr {
+    /// Device version that added `set_primary_selection`.
+    const PRIMARY_SINCE: u32 = 2;
     use device::ZwlrDataControlDeviceV1 as Device;
     use manager::ZwlrDataControlManagerV1 as Manager;
     use offer::ZwlrDataControlOfferV1 as Offer;
@@ -153,6 +169,8 @@ pub struct Wayland {
     state: State,
     guard: Option<wayland_client::backend::ReadEventsGuard>,
     protocol: &'static str,
+    /// The missing primary selection support was already logged.
+    warned_no_primary: bool,
 }
 
 impl Wayland {
@@ -197,6 +215,7 @@ impl Wayland {
             state,
             guard: None,
             protocol,
+            warned_no_primary: false,
         })
     }
 
@@ -262,13 +281,25 @@ impl Backend for Wayland {
         })
     }
 
-    fn publish(&mut self, clip: &Clip) -> Result<()> {
+    fn publish(&mut self, clip: &Clip, primary: bool) -> Result<()> {
         let payload = Payload::new(clip);
         let mut types = payload.types.clone();
         types.push(OWN_MARKER.to_string());
-        self.state.payload = Some(payload);
         let qh = self.queue.handle();
-        self.state.control.as_mut().unwrap().publish(&types, &qh);
+        let control = self.state.control.as_mut().unwrap();
+        control.publish(&types, &qh);
+        if primary {
+            if control.publish_primary(&types, &qh) {
+                self.state.primary_payload = Some(payload.clone());
+            } else if !std::mem::replace(&mut self.warned_no_primary, true) {
+                eprintln!(
+                    "saklasak: the compositor's {} lacks primary selection support; \
+                     set-primary has no effect",
+                    self.protocol
+                );
+            }
+        }
+        self.state.payload = Some(payload);
         self.queue.flush()?;
         Ok(())
     }
@@ -278,6 +309,7 @@ impl Backend for Wayland {
         if control.owns() {
             control.clear();
             self.state.payload = None;
+            self.state.primary_payload = None;
             self.queue.flush()?;
         }
         Ok(())

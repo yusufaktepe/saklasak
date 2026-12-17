@@ -103,6 +103,7 @@ to print it, or `saklasak settings` to list them all.
 | `images-support`  | on      | Capture and accept images |
 | `ignore-trailing` | off     | Strip trailing whitespace from new text and ignore it when checking for duplicates. `replace` keeps text exactly as given |
 | `max-entry-size`  | 64M     | Skip entries larger than this size, e.g. `10M`, or `off`. Larger copies stay pasteable from their app but are not stored |
+| `set-primary`     | off     | Commands that change the clipboard (`select`, `add`, piped input, …) also set the primary selection, pasted with the middle mouse button. Copies made in other apps leave it alone |
 
 Whitespace-only text is never stored.
 

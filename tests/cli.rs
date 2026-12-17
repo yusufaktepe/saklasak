@@ -396,7 +396,7 @@ fn settings() {
     assert_eq!(
         env.ok(&["settings"]),
         "history-limit    500\npreview-length   160\nimages-support   on\n\
-         ignore-trailing  off\nmax-entry-size   64.0 MiB\n"
+         ignore-trailing  off\nmax-entry-size   64.0 MiB\nset-primary      off\n"
     );
     env.ok(&["history-limit", "25"]);
     assert_eq!(env.ok(&["history-limit"]), "25\n");

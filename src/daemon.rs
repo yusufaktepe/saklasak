@@ -132,8 +132,10 @@ impl Daemon {
                             clip.mime(),
                             clip.size()
                         );
-                        // Own the content so it survives the source app.
-                        self.backend.publish(&clip)?;
+                        // Own the content so it survives the source app. The
+                        // primary selection is left alone: copying in an app
+                        // should not replace what is highlighted.
+                        self.backend.publish(&clip, false)?;
                         crate::db::maybe_incremental_vacuum(&self.store.conn)?;
                     }
                 }
@@ -141,20 +143,25 @@ impl Daemon {
             Event::Ignored(why) => verbose!("skipped: {why}"),
             Event::Emptied => {
                 if !self.store.settings()?.paused {
-                    self.publish_newest()?;
+                    self.publish_newest(false)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Publish the newest entry of the active history, if there is one.
-    fn publish_newest(&mut self) -> Result<()> {
+    /// Publish the newest entry of the active history, if there is one,
+    /// also as the primary selection when `primary` is set.
+    fn publish_newest(&mut self, primary: bool) -> Result<()> {
         let h = self.store.active_history()?;
         if let Some(id) = self.store.top(&h)? {
             let clip = self.store.content(id)?;
-            self.backend.publish(&clip)?;
-            verbose!("published entry {id} from history '{}'", h.name);
+            self.backend.publish(&clip, primary)?;
+            verbose!(
+                "published entry {id} from history '{}'{}",
+                h.name,
+                if primary { " (and as primary)" } else { "" }
+            );
         }
         Ok(())
     }
@@ -200,7 +207,12 @@ impl Daemon {
 
     fn handle(&mut self, req: Request) -> Result<String> {
         match req {
-            Request::Sync => self.publish_newest()?,
+            // A command changed the newest entry; set-primary decides
+            // whether it also becomes the primary selection.
+            Request::Sync => {
+                let primary = self.store.settings()?.set_primary;
+                self.publish_newest(primary)?
+            }
             Request::Clear => self.backend.clear()?,
             Request::Ping => return Ok(self.backend.name().to_string()),
             Request::Quit => self.quit = true,

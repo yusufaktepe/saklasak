@@ -115,9 +115,12 @@ pub trait Backend {
     /// Handle input after poll; `readable` tells whether the fd was ready.
     /// Returns the clipboard changes found.
     fn after_poll(&mut self, readable: bool, policy: &Policy) -> Result<Vec<Event>>;
-    /// Take ownership of the clipboard with this content.
-    fn publish(&mut self, clip: &Clip) -> Result<()>;
-    /// Give up ownership if saklasak owns the clipboard.
+    /// Take ownership of the clipboard with this content, and of the
+    /// primary selection too when `primary` is set. Without it, a primary
+    /// selection saklasak already owns keeps its content.
+    fn publish(&mut self, clip: &Clip, primary: bool) -> Result<()>;
+    /// Give up the clipboard and the primary selection, where saklasak
+    /// owns them.
     fn clear(&mut self) -> Result<()>;
 }
 

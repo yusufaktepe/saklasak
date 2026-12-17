@@ -28,42 +28,74 @@ impl Drop for OwnedOffer {
 pub(super) struct Control {
     manager: Manager,
     device: Device,
+    /// Our source for the selection, while it is the selection.
     source: Option<Source>,
+    /// Our source for the primary selection, while it is that.
+    primary: Option<Source>,
 }
 
 impl Control {
     pub(super) fn new(manager: Manager, seat: &WlSeat, qh: &QueueHandle<State>) -> Self {
         let device = manager.get_data_device(seat, qh, ());
-        Self { manager, device, source: None }
+        Self { manager, device, source: None, primary: None }
+    }
+
+    fn new_source(&self, types: &[String], qh: &QueueHandle<State>) -> Source {
+        let source = self.manager.create_data_source(qh, ());
+        for t in types {
+            source.offer(t.clone());
+        }
+        source
     }
 }
 
 impl ControlOps for Control {
     fn publish(&mut self, types: &[String], qh: &QueueHandle<State>) {
-        let source = self.manager.create_data_source(qh, ());
-        for t in types {
-            source.offer(t.clone());
-        }
+        // A source can be set only once, so each selection gets its own.
+        let source = self.new_source(types, qh);
         self.device.set_selection(Some(&source));
         if let Some(old) = self.source.replace(source) {
             old.destroy();
         }
     }
 
+    fn publish_primary(&mut self, types: &[String], qh: &QueueHandle<State>) -> bool {
+        if self.device.version() < PRIMARY_SINCE {
+            return false;
+        }
+        let source = self.new_source(types, qh);
+        self.device.set_primary_selection(Some(&source));
+        if let Some(old) = self.primary.replace(source) {
+            old.destroy();
+        }
+        true
+    }
+
     fn clear(&mut self) {
-        self.device.set_selection(None);
         if let Some(old) = self.source.take() {
+            self.device.set_selection(None);
+            old.destroy();
+        }
+        if let Some(old) = self.primary.take() {
+            self.device.set_primary_selection(None);
             old.destroy();
         }
     }
 
     fn owns(&self) -> bool {
-        self.source.is_some()
+        self.source.is_some() || self.primary.is_some()
+    }
+
+    fn is_primary(&self, id: &ObjectId) -> bool {
+        self.primary.as_ref().is_some_and(|s| &s.id() == id)
     }
 
     fn cancelled(&mut self, id: &ObjectId) {
         if self.source.as_ref().is_some_and(|s| &s.id() == id) {
             self.source = None;
+        }
+        if self.is_primary(id) {
+            self.primary = None;
         }
     }
 }
@@ -124,12 +156,19 @@ impl Dispatch<Source, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let primary = state
+            .control
+            .as_ref()
+            .is_some_and(|c| c.is_primary(&source.id()));
         match event {
-            source::Event::Send { mime_type, fd } => state.on_send(&mime_type, fd),
+            source::Event::Send { mime_type, fd } => state.on_send(&mime_type, fd, primary),
             source::Event::Cancelled => {
-                // Another client took the selection.
+                // Another client took the selection (or primary selection).
                 if let Some(control) = state.control.as_mut() {
                     control.cancelled(&source.id());
+                }
+                if primary {
+                    state.primary_payload = None;
                 }
                 source.destroy();
             }

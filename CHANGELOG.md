@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `history --images` lists only image entries; shell completion for
   `get-path` offers only those.
 - Tests that run the real zsh and fish completion systems.
+- `set-primary on` makes commands that change the clipboard (`select`,
+  `add`, piped input, `merge`, `switch-history`, …) also set the primary
+  selection, pasted with the middle mouse button, on X11 and Wayland. Off
+  by default; copies made in other apps never touch it.
 
 ### Fixed
 - zsh completion offered no entries at all for `get`, `select`, `delete`,

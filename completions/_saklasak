@@ -60,6 +60,7 @@ _saklasak() {
     'images-support:print or set image capture'
     'ignore-trailing:print or set trailing whitespace handling'
     'max-entry-size:print or set the largest entry stored'
+    'set-primary:print or set whether commands also set the primary selection'
     'compact:remove unused files and rebuild the database'
     'completions:print a shell completion script'
     'help:show help'
@@ -108,7 +109,7 @@ _saklasak() {
     daemon) _arguments '(-v --verbose)'{-v,--verbose}'[log captures and skipped content]' ;;
     history-limit) _arguments ':entries per history:(100 250 500 1000)' ;;
     preview-length) _arguments ':characters:(off 80 160 320)' ;;
-    images-support|ignore-trailing) _arguments ':value:(on off)' ;;
+    images-support|ignore-trailing|set-primary) _arguments ':value:(on off)' ;;
     max-entry-size) _arguments ':size:(off 1M 10M 64M 256M)' ;;
     completions) _arguments ':shell:(zsh fish)' ;;
   esac

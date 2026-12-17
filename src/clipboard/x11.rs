@@ -57,7 +57,7 @@ struct IncrSend {
     last_activity: Instant,
 }
 
-/// What saklasak serves while it owns the clipboard.
+/// What saklasak serves while it owns a selection.
 struct Owned {
     payload: Payload,
     /// Atoms of the payload's types, parallel to `payload.types`.
@@ -70,7 +70,10 @@ pub struct X11 {
     conn: RustConnection,
     window: Window,
     atoms: Atoms,
-    owned: Option<Owned>,
+    /// Content of the CLIPBOARD selection while saklasak owns it.
+    clipboard: Option<Owned>,
+    /// Content of the PRIMARY selection while saklasak owns it.
+    primary: Option<Owned>,
     incr: Vec<IncrSend>,
     /// Events received while waiting for a specific reply, handled later.
     deferred: VecDeque<XEvent>,
@@ -118,7 +121,8 @@ impl X11 {
             conn,
             window,
             atoms,
-            owned: None,
+            clipboard: None,
+            primary: None,
             incr: Vec::new(),
             deferred: VecDeque::new(),
             check_owner: true,
@@ -257,7 +261,32 @@ impl X11 {
         })
     }
 
-    /// Answer a paste request while we own the clipboard.
+    /// What we serve for `selection`, if we own it.
+    fn owned(&self, selection: Atom) -> Option<&Owned> {
+        if selection == self.atoms.CLIPBOARD {
+            self.clipboard.as_ref()
+        } else if selection == Atom::from(AtomEnum::PRIMARY) {
+            self.primary.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Become the owner of `selection` and check that it worked.
+    fn take(&mut self, selection: Atom, time: Timestamp) -> Result<()> {
+        self.conn
+            .set_selection_owner(self.window, selection, time)?;
+        let owner = self.conn.get_selection_owner(selection)?.reply()?.owner;
+        if owner != self.window {
+            bail!(
+                "could not take ownership of the {}",
+                self.atom_name(selection)?
+            );
+        }
+        Ok(())
+    }
+
+    /// Answer a paste request for a selection we own.
     fn serve(&mut self, req: &SelectionRequestEvent) -> Result<()> {
         // Obsolete clients pass no property; use the target name then.
         let property = if req.property == NONE {
@@ -266,11 +295,7 @@ impl X11 {
             req.property
         };
         let mut answered = false;
-        if let Some(owned) = self
-            .owned
-            .as_ref()
-            .filter(|_| req.selection == self.atoms.CLIPBOARD)
-        {
+        if let Some(owned) = self.owned(req.selection) {
             if req.target == self.atoms.TARGETS {
                 let mut list = owned.targets.clone();
                 list.extend([self.atoms.TARGETS, self.atoms.TIMESTAMP]);
@@ -402,7 +427,12 @@ impl X11 {
                 }
             }
             XEvent::SelectionRequest(req) => self.serve(&req)?,
-            XEvent::SelectionClear(c) if c.selection == self.atoms.CLIPBOARD => self.owned = None,
+            XEvent::SelectionClear(c) if c.selection == self.atoms.CLIPBOARD => {
+                self.clipboard = None
+            }
+            XEvent::SelectionClear(c) if c.selection == Atom::from(AtomEnum::PRIMARY) => {
+                self.primary = None
+            }
             XEvent::PropertyNotify(p) if p.window != self.window => self.continue_incr(&p)?,
             _ => {}
         }
@@ -456,36 +486,46 @@ impl Backend for X11 {
         Ok(out)
     }
 
-    fn publish(&mut self, clip: &Clip) -> Result<()> {
+    fn publish(&mut self, clip: &Clip, primary: bool) -> Result<()> {
         let payload = Payload::new(clip);
         let mut targets = Vec::with_capacity(payload.types.len());
         for t in &payload.types {
             targets.push(self.atom(t)?);
         }
         let time = self.server_time()?;
-        self.conn
-            .set_selection_owner(self.window, self.atoms.CLIPBOARD, time)?;
-        let owner = self
-            .conn
-            .get_selection_owner(self.atoms.CLIPBOARD)?
-            .reply()?
-            .owner;
-        if owner != self.window {
-            bail!("could not take ownership of the clipboard");
-        }
-        self.owned = Some(Owned {
+        self.take(self.atoms.CLIPBOARD, time)?;
+        let owned = Owned {
             payload,
             targets,
             time,
-        });
+        };
+        if primary {
+            // The clipboard is what matters; a lost primary only gets logged.
+            match self.take(AtomEnum::PRIMARY.into(), time) {
+                Ok(()) => {
+                    self.primary = Some(Owned {
+                        payload: owned.payload.clone(),
+                        targets: owned.targets.clone(),
+                        time,
+                    })
+                }
+                Err(e) => eprintln!("saklasak: {e:#}"),
+            }
+        }
+        self.clipboard = Some(owned);
         Ok(())
     }
 
     fn clear(&mut self) -> Result<()> {
-        if self.owned.take().is_some() {
+        let held = [
+            (self.clipboard.take(), self.atoms.CLIPBOARD),
+            (self.primary.take(), AtomEnum::PRIMARY.into()),
+        ];
+        if held.iter().any(|(owned, _)| owned.is_some()) {
             let time = self.server_time()?;
-            self.conn
-                .set_selection_owner(NONE, self.atoms.CLIPBOARD, time)?;
+            for (_, selection) in held.iter().filter(|(owned, _)| owned.is_some()) {
+                self.conn.set_selection_owner(NONE, *selection, time)?;
+            }
             self.conn.flush()?;
         }
         Ok(())

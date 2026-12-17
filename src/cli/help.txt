@@ -83,6 +83,11 @@ Settings
                               ignore it in duplicate checks (default off).
                               Whitespace-only text is always skipped.
   max-entry-size [SIZE|off]   Skip larger entries, e.g. 10M (default 64M)
+  set-primary [on|off]        Commands that change the clipboard (select,
+                              add, piped input...) also set the primary
+                              selection, pasted with the middle mouse button
+                              (default off). Copies made in other apps leave
+                              it alone.
 
 Maintenance
   compact                     Remove unused image files and rebuild the

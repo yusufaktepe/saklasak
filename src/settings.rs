@@ -62,6 +62,12 @@ pub const DEFS: &[Def] = &[
         default: "64M",
         help: "Skip entries larger than this size",
     },
+    Def {
+        name: "set-primary",
+        kind: Kind::Switch,
+        default: "off",
+        help: "Also set the primary selection when a command changes the clipboard",
+    },
 ];
 
 /// Look up a setting definition by name.
@@ -77,6 +83,8 @@ pub struct Settings {
     pub images: bool,
     pub ignore_trailing: bool,
     pub max_entry_size: Option<u64>,
+    /// Commands that change the clipboard also set the primary selection.
+    pub set_primary: bool,
     /// Capture is paused (daemon state, set by `pause`/`resume`).
     pub paused: bool,
 }
@@ -93,6 +101,9 @@ impl Default for Settings {
             // Guards against an accidental huge copy (a multi-gigabyte log in
             // an editor) filling the daemon's memory and the database.
             max_entry_size: Some(DEFAULT_MAX_ENTRY_SIZE),
+            // Off: taking the primary selection replaces what the user has
+            // highlighted, which not everyone wants.
+            set_primary: false,
             paused: false,
         }
     }
@@ -120,6 +131,7 @@ impl Settings {
                 "images-support" => s.images = value == "on",
                 "ignore-trailing" => s.ignore_trailing = value == "on",
                 "max-entry-size" => s.max_entry_size = parse_size(&value),
+                "set-primary" => s.set_primary = value == "on",
                 _ => {}
             }
         }
