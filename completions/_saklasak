@@ -4,11 +4,14 @@
 #   saklasak completions zsh > "${fpath[1]}/_saklasak"
 
 # Entry IDs, newest first, described by their previews.
-# Extra arguments (e.g. --favourites) are passed to `saklasak history`.
+# Long flags among the arguments (e.g. --favourites) are passed to
+# `saklasak history`. _arguments also passes compadd options such as
+# `-J group`, which history would reject, so those are dropped.
 _saklasak_entries() {
-  local -a entries
+  local -a entries flags
   local line
-  for line in "${(@f)$(_call_program entries saklasak history --preview-length 60 "$@" 2>/dev/null)}"; do
+  flags=(${(M)@:#--[a-z]*})
+  for line in "${(@f)$(_call_program entries saklasak history --preview-length 60 $flags 2>/dev/null)}"; do
     [[ -n $line ]] && entries+=("${line%%: *}:${line#*: }")
   done
   _describe -V -t entries 'entry' entries

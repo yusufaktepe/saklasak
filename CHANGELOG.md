@@ -10,6 +10,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   viewers and scripts that want a file instead of `get`'s bytes.
 - `history --images` lists only image entries; shell completion for
   `get-path` offers only those.
+- Tests that run the real zsh and fish completion systems.
+
+### Fixed
+- zsh completion offered no entries at all for `get`, `select`, `delete`,
+  `unfav` and the other commands taking an entry: `_arguments` passes
+  options such as `-J group` to the entry helper, which handed them on to
+  `saklasak history`, and history rejected them.
 
 ### Changed
 - The README installs from source with `cargo install --locked --path .`,

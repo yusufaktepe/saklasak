@@ -29,19 +29,20 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
 
   test:
-    name: Tests (CLI, X11, Wayland)
+    name: Tests (CLI, X11, Wayland, completions)
     runs-on: ubuntu-latest
     env:
-      # Fail instead of skipping when Xvfb, xclip, sway or wl-clipboard is missing.
+      # Fail instead of skipping when a test tool (Xvfb, xclip, sway,
+      # wl-clipboard, zsh, fish) is missing.
       SAKLASAK_REQUIRE_DISPLAY_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install SQLite and display test tools
+      - name: Install SQLite and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev xvfb xclip sway wl-clipboard
+          sudo apt-get install -y libsqlite3-dev xvfb xclip sway wl-clipboard zsh fish
       - name: Run tests
         # --nocapture shows which tests were skipped, e.g. ext-data-control
         # when this sway is too old for it.

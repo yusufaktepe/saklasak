@@ -148,9 +148,10 @@ cargo test
 The CLI tests need nothing else. The X11 and Wayland tests start a private
 Xvfb or a headless sway for each test and drive the clipboard with `xclip` or
 `wl-clipboard`; install `xorg-server-xvfb xclip sway wl-clipboard` (Arch) or
-`xvfb xclip sway wl-clipboard` (Debian/Ubuntu) to run them. Tests whose tools
-are missing are skipped, unless `SAKLASAK_REQUIRE_DISPLAY_TESTS=1` is set, as
-it is in CI.
+`xvfb xclip sway wl-clipboard` (Debian/Ubuntu) to run them. The completion
+tests run the real zsh and fish completion systems and need `zsh` and `fish`.
+Tests whose tools are missing are skipped, unless
+`SAKLASAK_REQUIRE_DISPLAY_TESTS=1` is set, as it is in CI.
 
 GitHub Actions checks formatting and clippy, runs every test, and builds
 static musl binaries for x86_64 and aarch64 on each push. To release, bump
