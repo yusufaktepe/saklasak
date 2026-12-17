@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `get-path ID` prints the absolute path of an image entry's file, for
   viewers and scripts that want a file instead of `get`'s bytes.
+- `history --images` lists only image entries; shell completion for
+  `get-path` offers only those.
 
 ### Changed
 - The README installs from source with `cargo install --locked --path .`,

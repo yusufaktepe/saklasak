@@ -180,6 +180,26 @@ fn get_and_get_type() {
 }
 
 #[test]
+fn history_images_lists_only_images() {
+    let env = Env::new();
+    env.ok_with(&["add-image"], &png(1, 1, 1));
+    env.add("text");
+    env.ok_with(&["add-image"], &png(2, 2, 2));
+    env.ok(&["fav", "1"]);
+    let ids = |args: &[&str]| -> Vec<String> {
+        rows(&env, args)
+            .iter()
+            .map(|r| r.split(':').next().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&["--images"]), ["3", "1"]);
+    // Positions still count every entry.
+    assert_eq!(ids(&["--images", "--use-index"]), ["#0", "#2"]);
+    assert_eq!(ids(&["--images", "--favourites"]), ["1"]);
+    assert!(env.fail(&["search", "--images", "x"]).contains("--images"));
+}
+
+#[test]
 fn get_path_prints_the_image_file() {
     let env = Env::new();
     let image = png(8, 8, 50);

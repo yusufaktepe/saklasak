@@ -110,6 +110,8 @@ pub struct Stored {
 pub struct ListQuery {
     /// Only favourites.
     pub favourites: bool,
+    /// Only image entries.
+    pub images: bool,
     /// Characters of text to fetch; `None` fetches the full text.
     pub preview_chars: Option<u64>,
     /// Only text entries containing this substring.
@@ -681,6 +683,7 @@ impl Store {
                    FROM entries WHERE history_id = ?1) w
              JOIN entries e ON e.id = w.id
              WHERE (?3 = 0 OR w.favourite = 1) AND (?4 = 0 OR w.kind = 0)
+               AND (?5 = 0 OR w.kind = 1)
              ORDER BY w.pos",
             cols = ENTRY_COLUMNS
                 .split(", ")
@@ -690,9 +693,10 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let searching = q.contains.is_some();
-        let rows = stmt.query_map(params![h.id, chars, q.favourites, searching], |r| {
-            entry_from_row(r, r.get::<_, i64>(8)? as u64, r.get(9)?)
-        })?;
+        let rows = stmt.query_map(
+            params![h.id, chars, q.favourites, searching, q.images],
+            |r| entry_from_row(r, r.get::<_, i64>(8)? as u64, r.get(9)?),
+        )?;
 
         let needle = q.contains.as_ref().map(|n| {
             if q.ignore_case {

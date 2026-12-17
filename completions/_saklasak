@@ -83,9 +83,10 @@ _saklasak() {
   (( CURRENT-- ))
 
   case $cmd in
-    history) _arguments -s $list_flags ;;
+    history) _arguments -s $list_flags '--images[show only images]' ;;
     search) _arguments -s $list_flags '-i[ignore case]' ':text:' ;;
-    select|get|get-type|get-path) _arguments ':entry:_saklasak_entries' ;;
+    select|get|get-type) _arguments ':entry:_saklasak_entries' ;;
+    get-path) _arguments ':image entry:_saklasak_entries --images' ;;
     add) _arguments ':text:' ;;
     add-image) _arguments ':image file:_files' ;;
     replace) _arguments ':entry:_saklasak_entries' ':text:' ;;

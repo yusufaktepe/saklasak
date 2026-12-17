@@ -21,6 +21,7 @@ Browse and paste
 
 History flags (also accepted by search)
   --favourites                Show only favourites
+  --images                    Show only images (history only)
   --use-index                 Label rows with positions in the full history
   --reverse                   List oldest first
   --raw                       Print only previews

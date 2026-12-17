@@ -226,11 +226,15 @@ impl Ctx {
     ];
 
     fn history(&self, p: &mut lexopt::Parser) -> Result<()> {
-        let args = Args::parse(p, &Self::LIST_SWITCHES, &["--preview-length"])?;
+        // --images is not shared with search, which only matches text.
+        let mut switches = Self::LIST_SWITCHES.to_vec();
+        switches.push("--images");
+        let args = Args::parse(p, &switches, &["--preview-length"])?;
         args.expect(0, 0, "history [FLAGS]")?;
         let style = self.list_style(&args)?;
         let q = ListQuery {
             favourites: args.has("--favourites"),
+            images: args.has("--images"),
             preview_chars: style.preview,
             ..Default::default()
         };
@@ -249,6 +253,7 @@ impl Ctx {
             preview_chars: style.preview,
             contains: args.text(0)?,
             ignore_case: args.has("-i"),
+            ..Default::default()
         };
         output::print(self.store.list(&self.active()?, &q)?, &style)?;
         Ok(())

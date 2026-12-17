@@ -81,10 +81,12 @@ for cmd in history search
     complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l full -d 'Keep line breaks'
     complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l preview-length -x -a 'off 40 80 160 320' -d 'Preview length'
 end
+complete -c saklasak -n '__fish_seen_subcommand_from history' -l images -d 'Only images'
 complete -c saklasak -n '__fish_seen_subcommand_from search' -s i -d 'Ignore case'
 
 # Entry arguments.
-complete -c saklasak -k -n '__saklasak_at select 1; or __saklasak_at get 1; or __saklasak_at get-type 1; or __saklasak_at get-path 1' -a '(__saklasak_entries)'
+complete -c saklasak -k -n '__saklasak_at select 1; or __saklasak_at get 1; or __saklasak_at get-type 1' -a '(__saklasak_entries)'
+complete -c saklasak -k -n '__saklasak_at get-path 1' -a '(__saklasak_entries --images)'
 complete -c saklasak -k -n '__saklasak_at replace 1; or __saklasak_at replace-image 1; or __saklasak_at backup-item 1' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__fish_seen_subcommand_from merge fav delete' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__fish_seen_subcommand_from unfav' -a '(__saklasak_entries --favourites)'
