@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   by default; copies made in other apps never touch it.
 
 ### Fixed
+- `switch-history` to the history already active republished its newest
+  entry, replacing whatever the clipboard held (and, with `set-primary` on,
+  the primary selection). It now changes nothing.
 - zsh completion offered no entries at all for `get`, `select`, `delete`,
   `unfav` and the other commands taking an entry: `_arguments` passes
   options such as `-J group` to the entry helper, which handed them on to

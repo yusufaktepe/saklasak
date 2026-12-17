@@ -281,6 +281,16 @@ pub fn primary_selection_follows_commands(d: &dyn Display) {
     wait_clipboard(d, &env, "first");
     wait_primary(d, &env, Some("first"));
 
+    // Switching to the history already active changes nothing, even when
+    // the newest entry differs from the primary selection.
+    let source = d.copy(&env, b"other", TEXT);
+    wait_newest(&env, "other");
+    drop(source);
+    wait_clipboard(d, &env, "other");
+    env.ok(&["switch-history", "default"]);
+    settle();
+    assert_eq!(d.paste_primary(&env).as_deref(), Some("first"));
+
     // Emptying the history releases both.
     env.ok(&["empty"]);
     wait_primary(d, &env, None);

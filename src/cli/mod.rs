@@ -415,7 +415,13 @@ impl Ctx {
     fn switch_history(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(1, 1, "switch-history NAME")?;
+        let active = self.active()?;
         let h = self.store.ensure_history(&args.text(0)?.unwrap())?;
+        // Already active: nothing changes, so the clipboard and primary
+        // selection keep what they hold.
+        if h.id == active.id {
+            return Ok(());
+        }
         self.store.set_active_history(&h)?;
         if self.store.top(&h)?.is_some() {
             self.sync(false)?;
