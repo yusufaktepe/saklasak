@@ -180,6 +180,38 @@ fn get_and_get_type() {
 }
 
 #[test]
+fn get_path_prints_the_image_file() {
+    let env = Env::new();
+    let image = png(8, 8, 50);
+    env.ok_with(&["add-image"], &image);
+    env.add("text");
+    let images = env.dir.path().join("data/images");
+
+    // By ID and by position; the file holds the original bytes.
+    let out = env.ok(&["get-path", "1"]);
+    let path = std::path::Path::new(out.strip_suffix('\n').unwrap());
+    assert!(path.is_absolute() && path.starts_with(&images), "{out}");
+    assert!(path.extension().is_some_and(|e| e == "png"), "{out}");
+    assert_eq!(std::fs::read(path).unwrap(), image);
+    assert_eq!(env.ok(&["get-path", "@1"]), out);
+
+    assert!(
+        env.fail(&["get-path", "2"])
+            .contains("entry 2 is text; only image entries have a file")
+    );
+    assert!(env.fail(&["get-path", "9"]).contains("no entry with ID 9"));
+    assert!(
+        env.fail(&["get-path"])
+            .contains("usage: saklasak get-path ID")
+    );
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        env.fail(&["get-path", "1"])
+            .contains("image file of entry 1 is missing")
+    );
+}
+
+#[test]
 fn replace_keeps_text_exactly_and_merges_duplicates() {
     let env = Env::new();
     env.add("a");

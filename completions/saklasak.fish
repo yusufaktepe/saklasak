@@ -23,7 +23,7 @@ function __saklasak_at
     test (__saklasak_nargs) -lt $argv[2]
 end
 
-set -l commands history search select get get-type history-size add add-image \
+set -l commands history search select get get-type get-path history-size add add-image \
     replace replace-image merge fav unfav delete list-histories get-history \
     switch-history rename-history backup-item backup-history empty delete-history \
     daemon pause resume stop start status quit settings history-limit preview-length \
@@ -39,6 +39,7 @@ complete -c saklasak -n $top -a search -d 'Find a substring in stored text'
 complete -c saklasak -n $top -a select -d 'Put an entry on the clipboard'
 complete -c saklasak -n $top -a get -d 'Write the original bytes to stdout'
 complete -c saklasak -n $top -a get-type -d 'Print the MIME type of an entry'
+complete -c saklasak -n $top -a get-path -d 'Print the file path of an image entry'
 complete -c saklasak -n $top -a history-size -d 'Count entries in the active history'
 complete -c saklasak -n $top -a add -d 'Store text'
 complete -c saklasak -n $top -a add-image -d 'Store an image'
@@ -83,7 +84,7 @@ end
 complete -c saklasak -n '__fish_seen_subcommand_from search' -s i -d 'Ignore case'
 
 # Entry arguments.
-complete -c saklasak -k -n '__saklasak_at select 1; or __saklasak_at get 1; or __saklasak_at get-type 1' -a '(__saklasak_entries)'
+complete -c saklasak -k -n '__saklasak_at select 1; or __saklasak_at get 1; or __saklasak_at get-type 1; or __saklasak_at get-path 1' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__saklasak_at replace 1; or __saklasak_at replace-image 1; or __saklasak_at backup-item 1' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__fish_seen_subcommand_from merge fav delete' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__fish_seen_subcommand_from unfav' -a '(__saklasak_entries --favourites)'

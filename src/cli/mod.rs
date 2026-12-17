@@ -107,6 +107,7 @@ impl Ctx {
             "select" => self.select(p),
             "get" => self.get(p),
             "get-type" => self.get_type(p),
+            "get-path" => self.get_path(p),
             "history-size" => {
                 Args::parse(p, &[], &[])?.expect(0, 0, "history-size")?;
                 println!("{}", self.store.count(&self.active()?)?);
@@ -280,6 +281,19 @@ impl Ctx {
         args.expect(1, 1, "get-type ID")?;
         let id = self.resolve(&self.active()?, &args.positional[0])?;
         println!("{}", store::entry_mime(&self.store.entry(id)?));
+        Ok(())
+    }
+
+    fn get_path(&self, p: &mut lexopt::Parser) -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let args = Args::parse(p, &[], &[])?;
+        args.expect(1, 1, "get-path ID")?;
+        let id = self.resolve(&self.active()?, &args.positional[0])?;
+        let path = self.store.image_file(id)?;
+        // Raw bytes: a path need not be valid UTF-8.
+        let mut out = io::stdout().lock();
+        out.write_all(path.as_os_str().as_bytes())?;
+        out.write_all(b"\n")?;
         Ok(())
     }
 

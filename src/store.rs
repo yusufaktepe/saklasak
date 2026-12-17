@@ -608,6 +608,27 @@ impl Store {
         })
     }
 
+    /// The absolute path of the file holding an image entry. The file is
+    /// shared by entries with the same image and deleted with the last of
+    /// them, so callers must treat it as read-only.
+    pub fn image_file(&self, id: i64) -> Result<std::path::PathBuf> {
+        let name: Option<String> = self
+            .conn
+            .query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| anyhow!("no entry with ID {id}"))?;
+        let name =
+            name.ok_or_else(|| anyhow!("entry {id} is text; only image entries have a file"))?;
+        let path = std::path::absolute(self.images.path(&name))?;
+        if !path.exists() {
+            bail!(
+                "the image file of entry {id} is missing ({}); saklasak compact removes broken entries",
+                path.display()
+            );
+        }
+        Ok(path)
+    }
+
     /// The newest entry of `h`.
     pub fn top(&self, h: &History) -> Result<Option<i64>> {
         Ok(self

@@ -12,6 +12,9 @@ Browse and paste
   select ID                   Put the entry on the clipboard
   get ID                      Write the original bytes to stdout
   get-type ID                 Print the entry's MIME type
+  get-path ID                 Print the path of an image entry's file. Treat
+                              it as read-only: identical images share one
+                              file, deleted with the last entry using it.
   history-size                Count entries in the active history
 
   ID accepts a numeric entry ID or a position such as @0 or '#0' (newest).

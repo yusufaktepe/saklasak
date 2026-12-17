@@ -28,6 +28,7 @@ _saklasak() {
     'select:put an entry on the clipboard'
     'get:write the original bytes to stdout'
     'get-type:print the MIME type of an entry'
+    'get-path:print the file path of an image entry'
     'history-size:count entries in the active history'
     'add:store text from an argument or stdin'
     'add-image:store an image from a file or stdin'
@@ -84,7 +85,7 @@ _saklasak() {
   case $cmd in
     history) _arguments -s $list_flags ;;
     search) _arguments -s $list_flags '-i[ignore case]' ':text:' ;;
-    select|get|get-type) _arguments ':entry:_saklasak_entries' ;;
+    select|get|get-type|get-path) _arguments ':entry:_saklasak_entries' ;;
     add) _arguments ':text:' ;;
     add-image) _arguments ':image file:_files' ;;
     replace) _arguments ':entry:_saklasak_entries' ':text:' ;;

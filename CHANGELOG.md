@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `get-path ID` prints the absolute path of an image entry's file, for
+  viewers and scripts that want a file instead of `get`'s bytes.
+
 ### Changed
 - The README installs from source with `cargo install --locked --path .`,
   into cargo's `bin` directory (honouring `CARGO_HOME`), and its systemd
