@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Published on crates.io: `cargo install --locked saklasak`. Releases are
+  published there automatically.
+
+### Changed
+- SQLite is compiled in by default (the `bundled-sqlite` feature is now on),
+  so building needs no SQLite headers; `--no-default-features` links the
+  system SQLite as before.
+
 ## [v0.3.0] - 2026-12-17
 
 ### Added

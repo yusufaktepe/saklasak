@@ -6,9 +6,12 @@ edition = "2024"
 rust-version = "1.88"
 description = "Clipboard history manager for X11 and Wayland with a SQLite-backed daemon"
 license = "MIT"
+repository = "https://github.com/yusufaktepe/saklasak"
 readme = "README.md"
 keywords = ["clipboard", "wayland", "x11", "cli", "daemon"]
 categories = ["command-line-utilities"]
+# Left out of the crates.io package.
+exclude = [".github/", ".gitignore"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -23,7 +26,9 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 x11rb = { version = "0.14.0", features = ["xfixes"] }
 
 [features]
-# Compile SQLite into the binary instead of linking the system library.
+default = ["bundled-sqlite"]
+# Compile SQLite into the binary instead of linking the system library;
+# build with --no-default-features to link the system SQLite (3.35+).
 bundled-sqlite = ["rusqlite/bundled"]
 
 [profile.release]

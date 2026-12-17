@@ -30,18 +30,31 @@ The binaries are static, with SQLite built in, so they run on any Linux
 distribution. Each archive also holds the shell completions and the systemd
 unit.
 
+### From crates.io
+
+```sh
+cargo install --locked saklasak
+```
+
+This builds a release binary and installs it in cargo's `bin` directory
+(`~/.cargo/bin`, or `$CARGO_HOME/bin` when `CARGO_HOME` is set); run it
+again to update, and `cargo uninstall saklasak` removes it. It needs Rust
+1.88 or newer and a C compiler. The systemd unit is not installed this way;
+take it from a release archive or the source tree.
+
 ### From source
 
 ```sh
 cargo install --locked --path .
 ```
 
-This builds a release binary and installs it in cargo's `bin` directory
-(`~/.cargo/bin`, or `$CARGO_HOME/bin` when `CARGO_HOME` is set); run it
-again after updating the source, and `cargo uninstall saklasak` removes it.
-It needs Rust 1.88 or newer. saklasak links the system
-SQLite (3.35 or newer); to compile SQLite in instead, add
-`--features bundled-sqlite`.
+This works the same way, building from a checkout; run it again after
+updating the source.
+
+SQLite is compiled into the binary by default. To link the system SQLite
+(3.35 or newer, with its development headers) instead, for a smaller binary
+that picks up the distribution's SQLite updates, add `--no-default-features`
+to either command.
 
 ### Run the daemon
 

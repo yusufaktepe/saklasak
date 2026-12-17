@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag such as v0.1.0 (matching the version in Cargo.toml) to test,
-# build and publish a GitHub release with static Linux binaries.
+# build and publish a GitHub release with static Linux binaries, then
+# publish the crate to crates.io.
 on:
   push:
     tags: ["v*"]
@@ -64,3 +65,32 @@ jobs:
             --title "saklasak ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md \
             --verify-tag
+
+  crates-io:
+    name: Publish to crates.io
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      # Trusted Publishing: crates.io trusts this repository's release
+      # workflow (set up in the crate's settings), so no token is stored here.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip a version that is already published
+        id: check
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if curl -fsS https://index.crates.io/sa/kl/saklasak | grep -q "\"vers\":\"$version\""; then
+            echo "saklasak $version is already on crates.io"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.skip != 'true'
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.check.outputs.skip != 'true'
+        id: auth
+      - name: Publish
+        if: steps.check.outputs.skip != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked

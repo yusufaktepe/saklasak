@@ -23,8 +23,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install SQLite
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
@@ -44,9 +42,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev xvfb xclip sway wl-clipboard zsh fish
       - name: Run tests
+        # The tests link the system SQLite, so that build stays covered; the
+        # release binaries below use the bundled one (the default).
         # --nocapture shows which tests were skipped, e.g. ext-data-control
         # when this sway is too old for it.
-        run: cargo test --locked -- --nocapture
+        run: cargo test --locked --no-default-features -- --nocapture
 
   build:
     name: Build ${{ matrix.target }}
@@ -70,8 +70,9 @@ jobs:
       - name: Install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build a static binary
-        # SQLite is compiled in so the binary has no runtime dependencies.
-        run: cargo build --release --locked --features bundled-sqlite --target ${{ matrix.target }}
+        # SQLite is compiled in (the default) so the binary has no runtime
+        # dependencies.
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Smoke test
         run: |
           bin=target/${{ matrix.target }}/release/saklasak
