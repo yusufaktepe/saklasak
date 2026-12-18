@@ -79,6 +79,43 @@ fn blank_and_invalid_input_is_rejected() {
 }
 
 #[test]
+fn history_aligns_previews() {
+    let env = Env::new();
+    for i in 1..=11 {
+        env.add(&format!("item {i}"));
+    }
+    env.ok(&["fav", "2"]);
+    env.ok(&["delete", "3", "4", "5", "6", "7", "8"]);
+
+    // Padding follows the widest label in the listing, after the colon.
+    assert_eq!(
+        rows(&env, &[]),
+        [
+            "11: item 11",
+            "10: item 10",
+            "9:  item 9",
+            "2:  ★ item 2",
+            "1:  item 1"
+        ]
+    );
+    assert_eq!(
+        rows(&env, &["--use-index"]),
+        [
+            "#0: item 11",
+            "#1: item 10",
+            "#2: item 9",
+            "#3: ★ item 2",
+            "#4: item 1"
+        ]
+    );
+    assert_eq!(rows(&env, &["--favourites"]), ["2: ★ item 2"]);
+    assert_eq!(
+        env.ok(&["search", "item 1"]),
+        "11: item 11\n10: item 10\n1:  item 1\n"
+    );
+}
+
+#[test]
 fn history_flags() {
     let env = Env::new();
     env.add("alpha");

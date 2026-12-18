@@ -75,8 +75,8 @@ fn zsh_matches(env: &Env, line: &str) -> Vec<String> {
     ids
 }
 
-/// Entry IDs fish offers for `line`.
-fn fish_matches(env: &Env, line: &str) -> Vec<String> {
+/// Completions fish offers for `line`: `ID\tdescription` rows.
+fn fish_completions(env: &Env, line: &str) -> Vec<String> {
     let script = env.dir.path().join("saklasak.fish");
     std::fs::write(&script, env.ok(&["completions", "fish"])).unwrap();
     let out = env
@@ -96,9 +96,17 @@ fn fish_matches(env: &Env, line: &str) -> Vec<String> {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let mut ids: Vec<String> = String::from_utf8(out.stdout)
+    String::from_utf8(out.stdout)
         .unwrap()
         .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Entry IDs fish offers for `line`.
+fn fish_matches(env: &Env, line: &str) -> Vec<String> {
+    let mut ids: Vec<String> = fish_completions(env, line)
+        .iter()
         .map(|l| l.split('\t').next().unwrap().to_string())
         .collect();
     ids.sort();
@@ -138,4 +146,19 @@ fn fish_completes_entries() {
     for (line, want) in CASES {
         assert_eq!(fish_matches(&env, line), *want, "fish: {line:?}");
     }
+}
+
+#[test]
+fn fish_descriptions_leave_out_the_alignment() {
+    if !have_tools(&["fish"]) {
+        return;
+    }
+    // IDs 9 and 10 differ in width, so history pads row 9 after the colon.
+    let env = Env::new();
+    for i in 1..=10 {
+        env.add(&format!("item {i}"));
+    }
+    let rows = fish_completions(&env, "saklasak get ");
+    assert!(rows.contains(&"9\titem 9".to_string()), "{rows:?}");
+    assert!(rows.contains(&"10\titem 10".to_string()), "{rows:?}");
 }

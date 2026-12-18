@@ -8,11 +8,13 @@
 # `saklasak history`. _arguments also passes compadd options such as
 # `-J group`, which history would reject, so those are dropped.
 _saklasak_entries() {
+  setopt localoptions extendedglob
   local -a entries flags
   local line
   flags=(${(M)@:#--[a-z]*})
+  # Rows are "ID: preview", with spaces after the colon aligning previews.
   for line in "${(@f)$(_call_program entries saklasak history --preview-length 60 $flags 2>/dev/null)}"; do
-    [[ -n $line ]] && entries+=("${line%%: *}:${line#*: }")
+    [[ -n $line ]] && entries+=("${line%%:*}:${${line#*:}##[[:blank:]]#}")
   done
   _describe -V -t entries 'entry' entries
 }

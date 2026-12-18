@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- `history` and `search` pad rows after the colon so previews line up when
+  IDs differ in length (`9:  item`). Rows still start with `ID: `; scripts
+  that take the text after `: ` should trim the leading spaces, or use
+  `--raw` for previews alone.
+
 ## [v0.3.2] - 2026-12-18
 
 ### Fixed

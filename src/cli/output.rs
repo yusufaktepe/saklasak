@@ -32,18 +32,25 @@ pub fn preview(e: &EntryInfo, style: &Style) -> String {
 }
 
 /// Print entries, one row each: `ID: preview`, with `★` before favourites.
+/// Spaces after the colon line the previews up; the row still starts with
+/// `ID: `, so scripts can match the ID there.
 pub fn print(mut entries: Vec<EntryInfo>, style: &Style) -> io::Result<()> {
     if style.reverse {
         entries.reverse();
     }
+    let label = |e: &EntryInfo| match style.use_index {
+        true => format!("#{}:", e.position),
+        false => format!("{}:", e.id),
+    };
+    let width = match style.raw {
+        true => 0,
+        false => entries.iter().map(|e| label(e).len()).max().unwrap_or(0),
+    };
     let mut out = io::BufWriter::new(io::stdout().lock());
     let end = if style.zero { b'\0' } else { b'\n' };
     for e in &entries {
         if !style.raw {
-            match style.use_index {
-                true => write!(out, "#{}: ", e.position)?,
-                false => write!(out, "{}: ", e.id)?,
-            }
+            write!(out, "{:width$} ", label(e))?;
             if e.favourite {
                 out.write_all("★ ".as_bytes())?;
             }

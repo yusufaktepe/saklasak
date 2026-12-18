@@ -3,7 +3,7 @@
 
 # Entry IDs with previews as descriptions, newest first.
 function __saklasak_entries
-    saklasak history --preview-length 60 $argv 2>/dev/null | string replace -r '^(\d+): ' '$1\t'
+    saklasak history --preview-length 60 $argv 2>/dev/null | string replace -r '^(\d+): +' '$1\t'
 end
 
 function __saklasak_histories
