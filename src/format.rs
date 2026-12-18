@@ -76,8 +76,9 @@ pub fn image_label(mime: &str, size: u64, dims: Option<(u32, u32)>, created: i64
     )
 }
 
-/// A single-line text preview: newlines become `↵`, tabs and other control
-/// characters become spaces, and text longer than `max_chars` is cut with `…`.
+/// A single-line text preview: line breaks (`\n`, `\r\n`, a lone `\r`, and
+/// U+0085, U+2028, U+2029) become `↵`, tabs and other control characters
+/// become spaces, and text longer than `max_chars` is cut with `…`.
 pub fn preview_oneline(text: &str, max_chars: Option<u64>) -> String {
     preview(text, max_chars, true)
 }
@@ -89,16 +90,26 @@ pub fn preview_full(text: &str, max_chars: Option<u64>) -> String {
 
 fn preview(text: &str, max_chars: Option<u64>, oneline: bool) -> String {
     let limit = max_chars.unwrap_or(u64::MAX);
+    let line_break = if oneline { '↵' } else { '\n' };
     let mut out = String::with_capacity(text.len().min(1024));
-    for (n, c) in text.chars().enumerate() {
-        if n as u64 >= limit {
+    let mut chars = text.chars().peekable();
+    let mut n = 0u64;
+    while let Some(c) = chars.next() {
+        // CRLF is one line break: its CR is dropped here, uncounted.
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        if n >= limit {
             out.push('…');
             break;
         }
+        n += 1;
         match c {
-            '\n' if oneline => out.push('↵'),
-            '\n' => out.push('\n'),
-            '\r' => {}
+            // Line feed, a lone carriage return, and the Unicode line breaks
+            // (next line, line and paragraph separators) are all shown as one
+            // break: Pango breaks at some of them, so rofi, which keeps a row
+            // one line tall, would hide the rest of the preview.
+            '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push(line_break),
             c if c.is_control() => out.push(' '),
             c => out.push(c),
         }
@@ -126,6 +137,22 @@ mod tests {
         assert_eq!(preview_oneline("a\nb\tc", None), "a↵b c");
         assert_eq!(preview_oneline("héllo world", Some(5)), "héllo…");
         assert_eq!(preview_full("a\r\nb", Some(10)), "a\nb");
+    }
+
+    #[test]
+    fn previews_show_every_line_break() {
+        // CRLF is one break; a lone CR no longer joins its lines.
+        assert_eq!(preview_oneline("a\r\nb\rc", None), "a↵b↵c");
+        assert_eq!(
+            preview_oneline("a\u{85}b\u{2028}c\u{2029}d", None),
+            "a↵b↵c↵d"
+        );
+        assert_eq!(preview_full("a\rb\u{2028}c", None), "a\nb\nc");
+        // The CR of a CRLF is not counted against the length.
+        assert_eq!(preview_oneline("a\r\nb", Some(2)), "a↵…");
+        assert_eq!(preview_oneline("ab\r\n", Some(3)), "ab↵");
+        // Other control characters, escape included, stay spaces.
+        assert_eq!(preview_oneline("a\u{1b}[2Jb\x0bc", None), "a [2Jb c");
     }
 
     #[test]

@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Previews show every kind of line break as `↵` (or as a line break with
+  `--full`): a lone carriage return no longer joins its lines, and the
+  Unicode next-line, line and paragraph separators (U+0085, U+2028,
+  U+2029) are no longer passed through; rofi cut a preview short at a
+  paragraph separator.
+
 ## [v0.4.0] - 2026-12-18
 
 ### Changed
