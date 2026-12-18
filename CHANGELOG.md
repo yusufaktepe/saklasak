@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-18
+
 ### Fixed
 - The daemon gives the memory used to capture a large image back to the
   system afterwards; with glibc it used to keep a few times the image's
@@ -155,7 +157,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new database, opening retries while another process holds the lock, and
   write transactions start with `BEGIN IMMEDIATE`.
 
-[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.3.2...HEAD
+[v0.3.2]: https://github.com/yusufaktepe/saklasak/compare/v0.3.1...v0.3.2
 [v0.3.1]: https://github.com/yusufaktepe/saklasak/compare/v0.3.0...v0.3.1
 [v0.3.0]: https://github.com/yusufaktepe/saklasak/compare/v0.2.1...v0.3.0
 [v0.2.1]: https://github.com/yusufaktepe/saklasak/compare/v0.2.0...v0.2.1
