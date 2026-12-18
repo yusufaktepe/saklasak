@@ -35,6 +35,7 @@ macro_rules! verbose {
 /// Run the daemon in the foreground until it is told to quit.
 pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     VERBOSE.store(verbose, Ordering::Relaxed);
+    return_large_buffers();
     // Block the signals before any thread exists so all threads inherit it.
     let signals = signal_fd()?;
     let listener = bind(&paths.socket)?;
@@ -57,6 +58,21 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     })();
     let _ = std::fs::remove_file(&paths.socket);
     result
+}
+
+/// Make glibc hand buffers over 128 KiB back to the system when they are
+/// freed. By default it raises that threshold after the first large free
+/// and keeps later ones for reuse, so one image capture would leave the
+/// daemon holding a few times the image's size until it exits. This costs
+/// about 1 ms of CPU per MiB captured, for fresh pages; text is unaffected.
+/// `MALLOC_MMAP_THRESHOLD_`, when set, still wins. musl returns large
+/// blocks on its own.
+fn return_large_buffers() {
+    #[cfg(target_env = "gnu")]
+    if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+        // SAFETY: mallopt only adjusts allocator tuning; no thread exists yet.
+        unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
+    }
 }
 
 struct Daemon {
