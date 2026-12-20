@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-20
+
 ### Fixed
 - A position of 2^63 or more (`@9223372036854775808`) named the newest
   entry instead of none, so `delete` with it removed that entry; it now
@@ -196,7 +198,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new database, opening retries while another process holds the lock, and
   write transactions start with `BEGIN IMMEDIATE`.
 
-[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.5.1...HEAD
+[v0.5.1]: https://github.com/yusufaktepe/saklasak/compare/v0.5.0...v0.5.1
 [v0.5.0]: https://github.com/yusufaktepe/saklasak/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/yusufaktepe/saklasak/compare/v0.3.2...v0.4.0
 [v0.3.2]: https://github.com/yusufaktepe/saklasak/compare/v0.3.1...v0.3.2

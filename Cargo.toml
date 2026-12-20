@@ -1,6 +1,6 @@
 [package]
 name = "saklasak"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 # let chains and slice::as_chunks
 rust-version = "1.88"
