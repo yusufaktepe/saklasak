@@ -25,6 +25,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: ShellCheck the frontends
+        # The latest ShellCheck release; Ubuntu's package lags behind.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(gh release view --repo koalaman/shellcheck --json tagName -q .tagName)
+          gh release download "$v" --repo koalaman/shellcheck \
+            -p "shellcheck-$v.linux.x86_64.tar.xz" -O - | tar -xJ
+          "./shellcheck-$v/shellcheck" --version
+          "./shellcheck-$v/shellcheck" contrib/fzf-saklasak contrib/rofi-saklasak
 
   test:
     name: Tests (CLI, X11, Wayland, completions)
