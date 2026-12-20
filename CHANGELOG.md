@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `contrib/fzf-saklasak`, an fzf frontend: fuzzy or full-text search, a
+  preview with images, and keys to edit, mark entries to delete,
+  join or diff, favourites, QR codes, saving and switching histories.
+- `contrib/rofi-saklasak`, a rofi frontend: select, paste, edit, mark
+  entries to delete, join or diff, favourites, QR codes, saving to a file
+  and a histories menu.
+
 ### Fixed
 - Previews show every kind of line break as `↵` (or as a line break with
   `--full`): a lone carriage return no longer joins its lines, and the

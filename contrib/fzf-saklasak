@@ -1,0 +1,584 @@
+#!/usr/bin/env bash
+# fzf frontend for saklasak.
+# @url: https://github.com/yusufaktepe/saklasak/blob/master/contrib/fzf-saklasak
+# ---
+# Dependencies: fzf (0.45 or newer), saklasak, coreutils
+#   image previews: kitten (kitty, Ghostty) or chafa (sixel terminals: foot,
+#                   WezTerm, Konsole...); other terminals show the details
+#   QR code: qrencode
+#   view:    xdg-open (xdg-utils), or set Viewer
+# ---
+# How it works
+#   fzf runs once. Its keys run this script again with an internal command
+#   (_preview, _edit, _do...), then reload the list. State that outlives one
+#   key (favourites-only view, full-text search, the last message) is kept
+#   in files in a directory made for the session, $FZF_SAKLASAK_STATE.
+
+# ================================================================ settings
+# Override any of these in ${XDG_CONFIG_HOME:-~/.config}/saklasak/fzf.conf
+
+# shellcheck disable=SC2206 # split: EDITOR may hold options (code --wait)
+Editor=(${EDITOR:-nvim})                    # edit action; diff uses "Editor -d"
+Viewer=(xdg-open)                           # images, from the edit action
+Preview_Window='right,55%,wrap'
+# How the preview draws images: auto (from the terminal), kitty (kitten icat),
+# sixels, symbols (chafa's coloured text blocks) or none (details only).
+# auto picks none in terminals without image support, such as Alacritty.
+Image_Format=auto
+Fzf_Opts=()                                 # more fzf options
+
+# Keys of each action, in fzf's names.
+declare -A Keys=(
+	[delete]=alt-d     [edit]=alt-e       [fav]=alt-f       [join]=alt-j
+	[diff]=alt-i       [archive]=alt-s    [qr]=alt-q        [save]=alt-o
+	[favourites]=alt-v [histories]=alt-h  [toggle]=alt-p    [clear]=alt-c
+	[go_default]=alt-1 [go_archive]=alt-2 [full_text]=ctrl-s [preview]=ctrl-/
+	[add]=alt-enter    [help]=f1
+)
+
+Config=${XDG_CONFIG_HOME:-$HOME/.config}/saklasak/fzf.conf
+# shellcheck source=/dev/null
+[[ -f $Config ]] && . "$Config"
+
+State=${FZF_SAKLASAK_STATE:-}
+
+# Options of FZF_DEFAULT_OPTS that would change how the script works, turned
+# off: picking or exiting without asking, reversed order, extra output.
+# Colours, height, borders and other keys stay as set there.
+Fzf_Reset=(--no-select-1 --no-exit-0 --no-tac --no-expect)
+
+# ================================================================== state
+
+# A flag of the session: on when its file exists.
+flag() {
+	[[ -e $State/$1 ]]
+}
+
+toggle_flag() {
+	if flag "$1"; then rm -f -- "$State/$1"; else : > "$State/$1"; fi
+}
+
+# Keep a message for the header, shown once.
+say() {
+	printf '%s' "$*" > "$State/message"
+}
+
+# Print the kept message and forget it; fail if there is none.
+take_message() {
+	[[ -s $State/message ]] || return
+	printf '%s' "$(< "$State/message")"
+	rm -f -- "$State/message"
+}
+
+# Run saklasak; on failure keep its error as the message.
+try_saklasak() {
+	local error
+	error=$(saklasak "$@" 2>&1 >/dev/null) && return
+	say "${error:-saklasak $1 failed}"
+	return 1
+}
+
+start_daemon() {
+	if [[ $(saklasak status 2>/dev/null) != *'daemon: running'* ]]; then
+		setsid -f saklasak daemon >/dev/null 2>&1
+	fi
+}
+
+is_capturing() {
+	[[ $(saklasak status) == *'capture: enabled'* ]]
+}
+
+is_image() {
+	[[ $(saklasak get-type "$1" 2>/dev/null) == image/* ]]
+}
+
+# Ask a yes/no question on the terminal; no is the default.
+confirm() {
+	local answer
+	read -rp "$1 [y/N] " answer < /dev/tty
+	[[ $answer == [yY]* ]]
+}
+
+# Show the input in PAGER, which may hold options (less -R).
+page() {
+	# shellcheck disable=SC2086
+	${PAGER:-less}
+}
+
+pause_for_key() {
+	read -rsn1 -p "${1:-Press any key to go back}" < /dev/tty
+}
+
+# ======================================================= list, prompt, header
+
+# The rows: the history, or in full-text mode the entries containing the
+# query $1; only favourites in that view. Rows are "ID: preview".
+list() {
+	local args=(--zero)
+	flag favourites && args+=(--favourites)
+	if flag full_text && [[ $1 ]]; then
+		saklasak search -i "${args[@]}" -- "$1"
+	else
+		saklasak history "${args[@]}"
+	fi
+}
+
+prompt() {
+	local p
+	p=$(saklasak get-history)
+	flag favourites && p+=' ★'
+	flag full_text && p+=' [full text]'
+	printf '%s ❯ ' "$p"
+}
+
+# The last message, or else a reminder of the main keys.
+header() {
+	take_message && return
+	printf 'Enter select · Tab mark · %s keys' "${Keys[help]^^}"
+	flag paused && printf ' · capture paused'
+}
+
+# ================================================================ preview
+
+# End the image's output with a newline. Its last line has no newline:
+# kitten icat versions differ in whether that line is the image's last row
+# or only escape codes. A line of escape codes alone would show as an empty
+# row, so it joins the line before; a row of the image is kept.
+end_last_line() {
+	awk '{ line[NR] = $0 }
+	END {
+		rest = line[NR]
+		gsub(/\033(\[[0-9;:?]*[A-Za-z]|_G[^\033]*\033\\|[78])/, "", rest)
+		n = NR
+		if (rest == "" && n > 1) {
+			line[n - 1] = line[n - 1] line[n]
+			n--
+		}
+		for (i = 1; i <= n; i++) print line[i]
+	}'
+}
+
+# How to draw images in this terminal; see Image_Format. TERM comes first:
+# each terminal sets it for its own shells, while variables such as
+# KITTY_WINDOW_ID are inherited by a terminal started from another one.
+image_format() {
+	if [[ $Image_Format != auto ]]; then
+		printf '%s' "$Image_Format"
+		return
+	fi
+	case $TERM in
+		xterm-kitty|xterm-ghostty)    printf kitty ;;
+		foot*|mlterm*|contour*)       printf sixels ;;
+		alacritty*|st|st-*|linux)     printf none ;;
+		# A generic name (WezTerm and Konsole use xterm-256color), or tmux's.
+		*)
+			if [[ $TERM_PROGRAM == WezTerm || $KONSOLE_VERSION ]]; then
+				printf sixels
+			elif [[ $KITTY_WINDOW_ID || $GHOSTTY_RESOURCES_DIR ]]; then
+				printf kitty
+			else
+				printf none
+			fi
+			;;
+	esac
+}
+
+preview() {
+	local id=$1 file label format cols=$FZF_PREVIEW_COLUMNS lines=$FZF_PREVIEW_LINES
+	[[ $id ]] || return
+	if ! file=$(saklasak get-path "$id" 2>/dev/null); then
+		saklasak get "$id" | head -c 200000
+		return
+	fi
+
+	# The image's type, size, dimensions and date, as the list shows them, on
+	# one row: wrapped onto two, it would push the image's bottom row out of
+	# the preview, which the image is sized to fill below a single row.
+	label=$(saklasak history --images | grep -m1 "^$id:")
+	label=${label#*:}
+	label=${label#"${label%%[! ]*}"}
+	(( ${#label} > cols )) && label=${label:0:cols-1}…
+	printf '%s\n' "$label"
+
+	format=$(image_format)
+	case $format in
+		kitty)   command -v kitten >/dev/null || format=none ;;
+		sixels|symbols) command -v chafa >/dev/null || format=none ;;
+		*)       format=none ;;
+	esac
+	case $format in
+		kitty)
+			kitten icat --clear --transfer-mode=memory --unicode-placeholder --stdin=no \
+				--place="${cols}x$((lines - 1))@0x1" "$file" | end_last_line
+			;;
+		sixels)
+			# One line short of the bottom: a sixel image touching it
+			# scrolls the screen (fzf issue 2544).
+			chafa -f sixels -s "${cols}x$((lines - 2))" "$file"
+			printf '\n'
+			;;
+		symbols)
+			chafa -f symbols -s "${cols}x$((lines - 1))" "$file"
+			printf '\n'
+			;;
+		none)
+			printf '\n%s\n\n%s opens it in %s.\n' "$file" "${Keys[edit]}" "${Viewer[0]##*/}"
+			;;
+	esac
+}
+
+# ================================================================ actions
+
+# Enter: put the entry on the clipboard, or add the typed text if nothing
+# matched ($2 empty). The add key passes no entry, to add it anyway.
+accept() {
+	local query=$1 id=$2
+	if [[ $id ]]; then
+		saklasak select "$id"
+	elif [[ $query == *[![:space:]]* ]]; then
+		printf '%s' "$query" | saklasak add >/dev/null
+	fi
+}
+
+# Edit a text entry in Editor, here; open an image in Viewer.
+edit() {
+	local id=$1 file old new paused
+
+	if is_image "$id"; then
+		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
+		return
+	fi
+	file=$(mktemp "$State/edit.XXXXXX") || return
+	saklasak get "$id" > "$file"
+	old=$(< "$file")
+
+	# Do not capture what is copied in the editor. If the script is ended
+	# meanwhile, still resume capture; bash runs no EXIT trap on a signal it
+	# does not trap, so these exit through it.
+	if is_capturing && saklasak pause; then
+		paused=1
+		trap 'saklasak resume' EXIT
+		trap 'exit 1' HUP INT TERM
+	fi
+	"${Editor[@]}" "$file" < /dev/tty > /dev/tty
+	if [[ $paused ]]; then
+		trap - EXIT HUP INT TERM
+		saklasak resume
+	fi
+
+	new=$(< "$file")
+	rm -f -- "$file"
+	# Change the entry by ID: positions may have shifted meanwhile.
+	if [[ $new != *[![:space:]]* ]]; then
+		try_saklasak delete "$id" && say "Emptied, so deleted"
+	elif [[ $new != "$old" ]]; then
+		printf '%s' "$new" | try_saklasak replace "$id"
+	fi
+}
+
+toggle_fav() {
+	local id row
+	local -A is_fav=()
+	while IFS= read -r -d '' row; do
+		is_fav[${row%%:*}]=1
+	done < <(saklasak history --favourites --zero)
+	for id; do
+		if [[ ${is_fav[$id]} ]]; then try_saklasak unfav "$id"; else try_saklasak fav "$id"; fi
+	done
+}
+
+join_entries() {
+	(( $# >= 2 )) || { say 'Mark at least two entries to join'; return; }
+	try_saklasak merge "$@"
+}
+
+# Diff two or three entries: in Editor when it is a vim, else two with diff.
+diff_entries() {
+	local id files=() status=0 vim=
+	[[ ${Editor[0]##*/} == *vim* ]] && vim=1
+	if [[ $vim ]]; then
+		(( $# >= 2 && $# <= 3 )) || { say 'Mark two or three entries to diff'; return; }
+	else
+		(( $# == 2 )) || { say 'Mark two entries to diff (three need a vim as Editor)'; return; }
+	fi
+	for id; do
+		is_image "$id" && { say 'Images cannot be diffed'; return; }
+	done
+	for id; do
+		files+=("$(mktemp "$State/diff.$id.XXXXXX")")
+		saklasak get "$id" > "${files[-1]}"
+	done
+	if [[ $vim ]]; then
+		"${Editor[@]}" -d "${files[@]}" < /dev/tty > /dev/tty
+	else
+		diff -u "${files[0]}" "${files[1]}" | page || status=$?
+	fi
+	rm -f -- "${files[@]}"
+	return "$status"
+}
+
+archive_entry() {
+	local dest=archive
+	[[ $(saklasak get-history) == archive ]] && dest=default
+	try_saklasak backup-item "$1" "$dest" && say "Copied to $dest"
+}
+
+qr_entry() {
+	if is_image "$1"; then
+		say 'QR codes are not available for images'
+		return
+	fi
+	command -v qrencode >/dev/null || { say 'qrencode is required for this'; return; }
+	clear
+	saklasak get "$1" | qrencode -t ansiutf8
+	pause_for_key
+}
+
+# Save an entry to a file, asking for its path; images get their extension.
+save_entry() {
+	local id=$1 image suffix='' file ok
+	if image=$(saklasak get-path "$id" 2>/dev/null); then
+		suffix=.${image##*.}
+	fi
+	read -erp "Save${suffix:+ ($suffix)} to: " -i "$PWD/" file < /dev/tty || return
+	[[ $file && ! -d $file ]] || return
+	[[ $suffix && ${file##*/} != *.* ]] && file+=$suffix
+	if [[ -e $file ]] && ! confirm "Overwrite $file?"; then
+		return
+	fi
+	if [[ $image ]]; then
+		cp -- "$image" "$file" 2>/dev/null && ok=1
+	else
+		saklasak get "$id" > "$file" 2>/dev/null && ok=1
+	fi
+	if [[ $ok ]]; then say "Saved to $file"; else say "Cannot write $file"; fi
+}
+
+toggle_capture() {
+	if is_capturing; then
+		try_saklasak pause && : > "$State/paused" && say 'Capture paused'
+	else
+		try_saklasak resume && rm -f -- "$State/paused" && say 'Capture resumed'
+	fi
+}
+
+clear_history() {
+	local h
+	h=$(saklasak get-history)
+	confirm "Clear '$h' (favourites are kept)?" || return
+	try_saklasak empty && say "Cleared '$h'"
+}
+
+# Pick a history, or type a new name to create one. Enter takes the match;
+# the add key takes the typed name, for a new one that matches an existing
+# one. The delete and edit keys delete or rename the highlighted history
+# and stay; the histories key goes back, as Escape does.
+pick_history() {
+	local me out name after
+	printf -v me '%q' "$0"
+	after="reload(saklasak list-histories)+transform-header($me _picker_header)"
+	out=$(saklasak list-histories |
+		fzf "${Fzf_Reset[@]}" --no-preview --print-query --prompt 'History ❯ ' --header "$(picker_header)" \
+			--bind "${Keys[add]}:print-query" --bind "${Keys[histories]}:abort" \
+			--bind "${Keys[delete]}:execute($me _delete_history {})+$after" \
+			--bind "${Keys[edit]}:execute($me _rename_history {})+$after" \
+			--height 40% --reverse)
+	name=$(tail -n1 <<< "$out")
+	name=${name% \*}
+	[[ $name ]] && try_saklasak switch-history -- "$name"
+}
+
+# The history picker's header: the last message, or its keys.
+picker_header() {
+	take_message && return
+	printf 'Enter switch · %s delete · %s rename · %s, Esc back\nType a new name to create it (%s if it matches one)' \
+		"${Keys[delete]}" "${Keys[edit]}" "${Keys[histories]}" "${Keys[add]}"
+}
+
+# Delete history $1 (as listed: the active one ends in " *"). saklasak
+# refuses one with favourites unless forced: ask first.
+delete_history() {
+	local name=${1% \*} error
+	[[ $name ]] || return
+	if [[ $name == default || $name == archive ]]; then
+		say "'$name' cannot be deleted"
+		return
+	fi
+	error=$(saklasak delete-history -- "$name" 2>&1 >/dev/null) && { say "Deleted '$name'"; return; }
+	if [[ $error == *--force* ]] && confirm "'$name' has favourites. Delete it with them?"; then
+		try_saklasak delete-history --force -- "$name" && say "Deleted '$name'"
+	elif [[ $error != *--force* ]]; then
+		say "${error:-saklasak delete-history failed}"
+	fi
+}
+
+# Rename history $1 (as listed), asking for the new name.
+rename_history() {
+	local old=${1% \*} new
+	[[ $old ]] || return
+	read -erp "Rename '$old' to: " -i "$old" new < /dev/tty || return
+	[[ $new && $new != "$old" ]] || return
+	try_saklasak rename-history -- "$old" "$new" && say "Renamed '$old' to '$new'"
+}
+
+go_to_history() {
+	try_saklasak switch-history -- "$1"
+}
+
+# Search through the previews (fzf) or the full text (saklasak), and print
+# the fzf actions that switch to it.
+toggle_full_text() {
+	toggle_flag full_text
+	if flag full_text; then
+		printf 'disable-search+rebind(change)'
+	else
+		printf 'enable-search+unbind(change)'
+	fi
+}
+
+help_text() {
+	local key
+	cat <<-EOF
+		fzf-saklasak keys
+
+		  Enter             Select the entry, or add the typed text if nothing matches
+		  Tab, Shift+Tab    Mark entries (delete, fav, join and diff use marks)
+	EOF
+	for key in add edit delete fav join diff archive qr save favourites histories \
+		go_default go_archive toggle clear full_text preview; do
+		printf '  %-17s %s\n' "${Keys[$key]}" "$(describe "$key")"
+	done
+	printf '\nSettings: %s\n' "$Config"
+}
+
+describe() {
+	case $1 in
+		add)        printf '%s\n' 'Add the typed text, even if entries match it' ;;
+		edit)       printf '%s\n' "Edit in ${Editor[0]##*/} (images: open in the viewer)" ;;
+		delete)     printf '%s\n' 'Delete the marked entries' ;;
+		fav)        printf '%s\n' 'Toggle favourite on the marked entries' ;;
+		join)       printf '%s\n' 'Join the marked entries into a new one' ;;
+		diff)       printf '%s\n' 'Diff two or three marked entries' ;;
+		archive)    printf '%s\n' 'Copy to the archive (from the archive: to default)' ;;
+		qr)         printf '%s\n' 'Show as a QR code' ;;
+		save)       printf '%s\n' 'Save to a file' ;;
+		favourites) printf '%s\n' 'Show only the favourites, or all entries again' ;;
+		histories)  printf '%s\n' 'Switch to another history, create, rename or delete one' ;;
+		go_default) printf '%s\n' 'Switch to the default history' ;;
+		go_archive) printf '%s\n' 'Switch to the archive' ;;
+		toggle)     printf '%s\n' 'Pause or resume capture' ;;
+		clear)      printf '%s\n' 'Clear the history (favourites are kept)' ;;
+		full_text)  printf '%s\n' 'Search the full text instead of the previews, or back' ;;
+		preview)    printf '%s\n' 'Show or hide the preview' ;;
+	esac
+}
+
+# ================================================================== main
+
+# Run the internal command fzf asked for.
+internal() {
+	local cmd=$1
+	shift
+	case $cmd in
+		_list)            list "$@" ;;
+		_prompt)          prompt ;;
+		_header)          header ;;
+		_preview)         preview "$@" ;;
+		_accept)          accept "$@" ;;
+		_edit)            edit "$@" ;;
+		_delete)          try_saklasak delete "$@" ;;
+		_fav)             toggle_fav "$@" ;;
+		_join)            join_entries "$@" ;;
+		_diff)            diff_entries "$@" ;;
+		_archive)         archive_entry "$@" ;;
+		_qr)              qr_entry "$@" ;;
+		_save)            save_entry "$@" ;;
+		_favourites)      toggle_flag favourites ;;
+		_histories)       pick_history ;;
+		_delete_history)  delete_history "$@" ;;
+		_rename_history)  rename_history "$@" ;;
+		_picker_header)   picker_header ;;
+		_go)              go_to_history "$@" ;;
+		_toggle)          toggle_capture ;;
+		_clear)           clear_history ;;
+		_full_text)       toggle_full_text ;;
+		_help)            help_text | page ;;
+	esac
+}
+
+print_config() {
+	cat <<-EOF
+		# fzf-saklasak settings, with their defaults. Save as
+		# $Config
+		# and keep only the lines you change. To change one key, set it alone:
+		# Keys[qr]=ctrl-q
+	EOF
+	awk '/^Config=/ { exit } p && !/^# shellcheck /; /^# Override any of these/ { p = 1 }' "${BASH_SOURCE[0]}" |
+		sed '${/^$/d}'
+}
+
+usage() {
+	cat <<-EOF
+		Usage: ${0##*/} [-h] [--print-config] [SAKLASAK ARGS...]
+
+		  (none)            Browse the clipboard history in fzf
+		  -h, --help        Show this help and the keys
+		  --print-config    Print the settings, to start a config file
+		  *                 Run saklasak with the arguments
+
+	EOF
+	help_text
+}
+
+main() {
+	local self=$0 me refresh binds=()
+	State=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/fzf-saklasak.XXXXXX") || exit
+	export FZF_SAKLASAK_STATE=$State
+	trap 'rm -rf -- "$State"' EXIT
+	start_daemon
+	is_capturing || : > "$State/paused"
+
+	# fzf runs this script again by its path: $0 is one when run from PATH,
+	# relative when run as ./fzf-saklasak.
+	[[ $self == /* ]] || self=$PWD/$self
+	printf -v me '%q' "$self"
+	# After an action: the list, prompt and header may all have changed.
+	refresh="reload($me _list {q})+transform-prompt($me _prompt)+transform-header($me _header)"
+
+	binds=(
+		--bind "start:unbind(change)"
+		--bind "change:reload($me _list {q})"
+		--bind "enter:become($me _accept {q} {1})"
+		--bind "${Keys[add]}:become($me _accept {q})"
+		--bind "${Keys[edit]}:execute($me _edit {1})+$refresh"
+		--bind "${Keys[delete]}:execute-silent($me _delete {+1})+clear-multi+$refresh"
+		--bind "${Keys[fav]}:execute-silent($me _fav {+1})+clear-multi+$refresh"
+		--bind "${Keys[join]}:execute-silent($me _join {+1})+clear-multi+$refresh"
+		--bind "${Keys[diff]}:execute($me _diff {+1})+clear-multi+$refresh"
+		--bind "${Keys[archive]}:execute-silent($me _archive {1})+$refresh"
+		--bind "${Keys[qr]}:execute($me _qr {1})+$refresh"
+		--bind "${Keys[save]}:execute($me _save {1})+$refresh"
+		--bind "${Keys[favourites]}:execute-silent($me _favourites)+$refresh"
+		--bind "${Keys[histories]}:execute($me _histories)+$refresh"
+		--bind "${Keys[go_default]}:execute-silent($me _go default)+$refresh"
+		--bind "${Keys[go_archive]}:execute-silent($me _go archive)+$refresh"
+		--bind "${Keys[toggle]}:execute-silent($me _toggle)+$refresh"
+		--bind "${Keys[clear]}:execute($me _clear)+$refresh"
+		--bind "${Keys[full_text]}:transform($me _full_text)+$refresh"
+		--bind "${Keys[preview]}:toggle-preview"
+		--bind "${Keys[help]}:execute($me _help)"
+	)
+
+	list | fzf "${Fzf_Reset[@]}" --read0 --multi --delimiter ':' --nth '2..' --no-sort --layout reverse \
+		--prompt "$(prompt)" --header "$(header)" --header-first \
+		--preview "$me _preview {1}" --preview-window "$Preview_Window" \
+		"${binds[@]}" "${Fzf_Opts[@]}"
+}
+
+case $1 in
+	_*)             internal "$@" ;;
+	-h|--help)      usage ;;
+	--print-config) print_config ;;
+	'')             main ;;
+	*)              exec saklasak "$@" ;;
+esac

@@ -104,6 +104,29 @@ saklasak history --zero | fzf --read0 | cut -d: -f1 | xargs -r saklasak select
 
 Run `saklasak --help` for every command, flag and setting.
 
+## Frontends
+
+Two scripts in `contrib/` put a menu on top of saklasak. Copy one to a
+directory on your `PATH`: `--help` lists its keys, and `--print-config`
+prints its settings, to save as `~/.config/saklasak/fzf.conf` or
+`~/.config/saklasak/rofi.conf` and edit. Both edit entries in `$EDITOR`
+(default `nvim`), mark several to delete, favourite, join or diff, show QR
+codes, save to a file, and switch histories.
+
+- [`fzf-saklasak`](contrib/fzf-saklasak) runs in a terminal (fzf 0.45 or
+  newer). Fuzzy search, or `Ctrl+S` for the full text, with the entry in
+  full beside the list. Images are drawn in kitty and Ghostty (with
+  kitten) and in sixel terminals such as foot, WezTerm and Konsole (with
+  chafa).
+- [`rofi-saklasak`](contrib/rofi-saklasak) is for binding to a key. It
+  also pastes into the focused window, shows the primary selection, and
+  has a menu to manage histories. Editing opens `$TERMINAL`, or else the
+  terminal `xdg-terminal-exec` picks; set `Terminal` to choose another.
+
+Optional tools: qrencode for QR codes; for rofi-saklasak, xdotool (X11),
+wtype or ydotool (Wayland; ydotool for KDE) to paste, and xclip or
+wl-clipboard to show the primary selection.
+
 ## Settings
 
 Settings are stored in the database. Run a setting's name without a value

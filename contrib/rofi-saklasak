@@ -1,0 +1,761 @@
+#!/usr/bin/env bash
+# Rofi frontend for saklasak.
+# @url: https://github.com/yusufaktepe/saklasak/blob/master/contrib/rofi-saklasak
+# ---
+# Dependencies: rofi, saklasak, coreutils
+#   paste:   xdotool (X11); wtype (sway, Hyprland, niri...) or ydotool (KDE)
+#   QR code: qrencode
+#   view:    xdg-open (xdg-utils), or set Viewer
+#   primary: xclip (X11); wl-clipboard (Wayland)
+# ---
+# How it works
+#   Each menu is a function (menu_history, menu_histories). It shows rofi
+#   once, acts on what was picked and sets State to the menu to show next.
+#   The loop at the bottom runs menus until State is "quit".
+#   Actions report back through Status, shown in the next menu's message bar.
+
+# ================================================================ settings
+# Override any of these in ${XDG_CONFIG_HOME:-~/.config}/saklasak/rofi.conf
+
+Rofi_Opts=(-i -l 10 -theme-str 'window {width: 60%;}')
+Prompt_Prefix=' '
+Ballot='✅ '                                      # marks a marked entry ()
+# Runs a command in a new terminal when followed by one. Empty: $TERMINAL -e,
+# else xdg-terminal-exec (window class / app-id rofi-saklasak), else
+# x-terminal-emulator -e, else xterm -e. For example:
+#   Terminal=(alacritty --class rofi-editor -e)
+Terminal=()
+# shellcheck disable=SC2206 # split: EDITOR may hold options (code --wait)
+Editor=(in_terminal ${EDITOR:-nvim})              # edit action
+Diff=()                                           # diff action; empty: Editor -d
+Viewer=(xdg-open)                                 # images, QR codes
+QR=(qrencode -s 10 -d 300 -v 8 -l H -o)           # followed by the PNG path
+Primary_Length=90                                 # 0: do not show the primary
+Primary_Color='#868686'
+Status_Color='#868686'                            # status, right of the prompt
+
+# Keys of each action.
+declare -A Keys=(
+	[clear]='Alt+c'      [toggle]='Alt+p'     [delete]='Alt+d'
+	[edit]='Alt+e'       [archive]='Alt+s'    [fav]='Alt+F'
+	[backup]='Alt+B'     [histories]='Alt+h'  [paste]='Alt+Return'
+	[qr]='Alt+q'         [save]='Alt+o'       [go_default]='Alt+1'
+	[go_archive]='Alt+2' [join]='Alt+j'       [diff]='Alt+i'
+	[favourites]='Alt+v' [mark]='Shift+Return,Alt+m'
+)
+
+Config=${XDG_CONFIG_HOME:-$HOME/.config}/saklasak/rofi.conf
+# shellcheck source=/dev/null
+[[ -f $Config ]] && . "$Config"
+(( ${#Diff[@]} )) || Diff=("${Editor[@]}" -d)
+
+Script=${0##*/}
+Tmp=${XDG_RUNTIME_DIR:-/tmp}
+
+# The actions of each menu. rofi gets their keys as kb-custom-1, -2, ... in
+# this order. Rebinding kb-custom-1..10 also frees their default keys
+# (Alt+1..Alt+0), so Alt+1 and Alt+2 can be used in Keys.
+History_Actions=(clear toggle delete edit archive fav backup histories paste
+	qr save go_default go_archive join diff favourites)
+Histories_Actions=(delete edit histories)
+
+# ================================================================ terminal
+
+# The command that runs its arguments in a new terminal: see Terminal.
+terminal_launcher() {
+	if (( ${#Terminal[@]} )); then
+		printf '%s\0' "${Terminal[@]}"
+	elif [[ $TERMINAL ]]; then
+		# shellcheck disable=SC2086 # $TERMINAL may hold arguments
+		printf '%s\0' $TERMINAL -e
+	elif command -v xdg-terminal-exec >/dev/null; then
+		printf '%s\0' xdg-terminal-exec --app-id=rofi-saklasak --
+	elif command -v x-terminal-emulator >/dev/null; then
+		printf '%s\0' x-terminal-emulator -e
+	else
+		printf '%s\0' xterm -e
+	fi
+}
+
+# Run a command in a new terminal and wait until it ends. Some terminals
+# (gnome-terminal, xfce4-terminal) hand the window to a server and return at
+# once, so the wait does not rely on the terminal: the command runs under a
+# shell that writes its PID to a file, and that process is waited for.
+in_terminal() {
+	local launcher pid_file pid status tries=0
+	mapfile -d '' -t launcher < <(terminal_launcher)
+	pid_file=$(mktemp "$Tmp/$Script.XXXXXX") || return
+	# shellcheck disable=SC2016 # expanded by the inner shell
+	"${launcher[@]}" sh -c 'printf "%s\n" "$$" > "$0" && exec "$@"' "$pid_file" "$@"
+	status=$?
+
+	# A terminal that returned at once may not have started the command yet;
+	# one that failed to launch never will.
+	until [[ -s $pid_file ]] || (( status || ++tries > 100 )); do
+		sleep 0.1
+	done
+	pid=$(< "$pid_file")
+	rm -f -- "$pid_file"
+	if [[ -z $pid ]]; then
+		Status="Could not run ${1##*/} in a terminal (${launcher[0]})"
+		return 1
+	fi
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep 0.2
+	done
+}
+
+# ============================================================ rofi helpers
+
+# rofi in dmenu mode with the common options.
+rofi_menu() {
+	rofi -dmenu "${Rofi_Opts[@]}" "$@"
+}
+
+# Print one row per argument. No arguments: no output, not an empty row.
+print_rows() {
+	(( $# )) && printf '%s\n' "$@"
+}
+
+# Set Key_Args to give rofi the keys of the given actions, in order.
+key_args() {
+	local n=1 action
+	Key_Args=()
+	for action; do
+		Key_Args+=(-kb-custom-$((n++)) "${Keys[$action]}")
+	done
+}
+
+# Print the action for rofi's exit code: kb-custom-N exits with 9+N, which
+# is the Nth of the given actions. Print nothing for other exit codes.
+action_for() {
+	local code=$1 actions=("${@:2}")
+	(( code >= 10 )) && printf '%s' "${actions[code - 10]}"
+}
+
+# Escape text for the message bar, which takes pango markup.
+escape_markup() {
+	# The replacements are quoted: there, a bare & means the match (bash 5.2+).
+	local text=${1//'&'/'&amp;'}
+	text=${text//'<'/'&lt;'}
+	printf '%s' "${text//'>'/'&gt;'}"
+}
+
+# Set Message_Args: the markup line $1 (if any) goes in the message bar;
+# Status goes at the right end of the prompt line, in a textbox added to
+# rofi's inputbar. Status is shown once, so it is cleared.
+message_args() {
+	local status
+	Message_Args=()
+	[[ $1 ]] && Message_Args=(-mesg "$1")
+
+	if [[ $Status ]]; then
+		# A theme string: one line, with backslashes escaped.
+		status=${Status//$'\n'/ }
+		status=${status//\\/\\\\}
+		Message_Args+=(-theme-str "inputbar { children: [prompt, entry, textbox-status]; }
+textbox-status { expand: false; vertical-align: 0.5; text-color: $Status_Color; }
+textbox-status { content: \"$status\"; }")
+	fi
+	Status=
+}
+
+# Ask a Yes/No question: confirm PROMPT [MESSAGE] [yes]
+# "yes" makes Yes the first, preselected answer.
+confirm() {
+	local answers=$'No\nYes' message=()
+	[[ $3 == yes ]] && answers=$'Yes\nNo'
+	[[ $2 ]] && message=(-mesg "$(escape_markup "$2")")
+	[[ $(rofi_menu -no-custom -p "$1" "${message[@]}" <<< "$answers") == Yes ]]
+}
+
+# Read a line of text: ask_text PROMPT [INITIAL_TEXT]
+ask_text() {
+	rofi_menu -p "$1" -filter "$2" </dev/null
+}
+
+# ======================================================== saklasak helpers
+
+# Run saklasak quietly. If it fails, keep its error in Status.
+try_saklasak() {
+	local error
+	error=$(saklasak "$@" 2>&1 >/dev/null) && return
+	Status=${error:-"saklasak $1 failed"}
+	return 1
+}
+
+# Check that program $1 is installed; if not, say so in Status.
+need() {
+	command -v "$1" >/dev/null && return
+	Status="$1 is required for this"
+	return 1
+}
+
+start_daemon() {
+	if [[ $(saklasak status 2>/dev/null) != *'daemon: running'* ]]; then
+		setsid -f saklasak daemon >/dev/null 2>&1
+	fi
+}
+
+is_capturing() {
+	[[ $(saklasak status) == *'capture: enabled'* ]]
+}
+
+is_image() {
+	[[ $(saklasak get-type "$1" 2>/dev/null) == image/* ]]
+}
+
+# Write entry $1 to a new temporary file and print the file's path.
+# $2, if given, goes into the file name.
+entry_to_temp_file() {
+	local file
+	file=$(mktemp "$Tmp/$Script.${2}XXXXXX") || return
+	saklasak get "$1" > "$file"
+	printf '%s' "$file"
+}
+
+# =========================================================== history list
+
+# Set History, and IDs and Labels: one per entry, newest first. With
+# Favourites_Only set, only the favourites.
+load_history() {
+	local row text star previous=$History list=(history --zero)
+	History=$(saklasak get-history)
+	IDs=() Labels=()
+
+	# Another history: start at the top, with all entries.
+	if [[ $History != "$previous" ]]; then
+		Row=
+		Favourites_Only=
+	fi
+	[[ $Favourites_Only ]] && list=(history --favourites --zero)
+
+	# Rows are "ID: preview", NUL-terminated.
+	while IFS= read -r -d '' row; do
+		text=${row#*:}
+		text=${text#"${text%%[! ]*}"} # drop the padding that aligns previews
+
+		# saklasak puts "★ " before favourites. Text may start with it too,
+		# so it is only shown; toggle_fav and is_image ask saklasak.
+		star=
+		if [[ $text == '★ '* ]]; then
+			star='★ '
+			text=${text#'★ '}
+		fi
+
+		# Drop leading blank lines (↵ marks a line break), unless that
+		# leaves nothing.
+		if [[ $text == *[![:space:]↵]* ]]; then
+			text=${text#"${text%%[![:space:]↵]*}"}
+		fi
+
+		IDs+=("${row%%:*}")
+		Labels+=("$star$text")
+	done < <(saklasak "${list[@]}")
+}
+
+# Print the primary selection as one short, dimmed line of markup.
+primary_line() {
+	local text max_bytes=$((Primary_Length * 4))
+	(( Primary_Length > 0 )) || return
+
+	# Read only the start, and do not wait for a program that does not answer.
+	if [[ $WAYLAND_DISPLAY ]]; then
+		command -v wl-paste >/dev/null || return
+		text=$(timeout 0.2 wl-paste -p -n -t text 2>/dev/null | head -c "$max_bytes")
+	else
+		command -v xclip >/dev/null || return
+		text=$(timeout 0.2 xclip -o -selection primary 2>/dev/null | head -c "$max_bytes")
+	fi
+
+	text=${text#"${text%%[![:space:]]*}"} # leading blanks
+	[[ $text ]] || return
+	text=${text//[[:space:]]/ }           # all on one line
+	printf -v text '%.*s' "$Primary_Length" "$text"
+	printf '<span color="%s"> primary: %s</span>' "$Primary_Color" "$(escape_markup "$text")"
+}
+
+# ====================================================== actions on entries
+# Actions that leave rofi closed set State=quit.
+
+# Press Shift+Insert in the focused window: GUI programs paste the
+# clipboard, terminals the primary selection. With `saklasak set-primary on`
+# both hold the selected entry.
+press_paste_keys() {
+	if [[ -z $WAYLAND_DISPLAY ]]; then
+		xdotool key --clearmodifiers shift+Insert
+	elif command -v wtype >/dev/null && wtype -M shift -k Insert -m shift 2>/dev/null; then
+		: # done: the compositor has the virtual keyboard protocol
+	else
+		# KDE has no virtual keyboard protocol; ydotool needs ydotoold.
+		ydotool key 42:1 110:1 110:0 42:0 # evdev codes: Shift, Insert
+	fi
+}
+
+# Check for a program to press the keys with while the menu can still say so.
+can_paste() {
+	if [[ -z $WAYLAND_DISPLAY ]]; then
+		need xdotool
+	else
+		command -v wtype >/dev/null || need ydotool
+	fi
+}
+
+paste_entry() {
+	can_paste || return
+	try_saklasak select "$1" || return
+	State=quit
+	press_paste_keys
+}
+
+# Run Editor or Diff with its files. When this script was run from a
+# terminal, in_terminal is skipped to use that one; otherwise output goes.
+run_editor() {
+	if [[ -t 2 ]]; then
+		[[ $1 == in_terminal ]] && shift
+		"$@"
+	else
+		"$@" >/dev/null 2>&1
+	fi
+}
+
+# Edit a text entry in Editor; show an image in Viewer.
+edit_entry() {
+	local id=$1 file old new paused
+
+	if is_image "$id"; then
+		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
+		State=quit
+		return
+	fi
+
+	file=$(entry_to_temp_file "$id") || return
+	old=$(< "$file")
+
+	# Do not capture what is copied in the editor. If the script is ended
+	# meanwhile (logout, kill), still resume capture and remove the file; bash
+	# runs no EXIT trap on a signal it does not trap, so these exit through it.
+	if is_capturing && saklasak pause; then
+		paused=1
+		# shellcheck disable=SC2064 # $file is expanded now, on purpose
+		trap "saklasak resume; rm -f -- $(printf '%q' "$file")" EXIT
+		trap 'exit 1' HUP INT TERM
+	fi
+	run_editor "${Editor[@]}" "$file"
+	if [[ $paused ]]; then
+		trap - EXIT HUP INT TERM
+		saklasak resume
+	fi
+
+	new=$(< "$file")
+	rm -f -- "$file"
+
+	# Change the entry by ID: positions may have shifted meanwhile.
+	if [[ $new != *[![:space:]]* ]]; then
+		try_saklasak delete "$id" # emptied: delete it
+	elif [[ $new != "$old" ]]; then
+		printf '%s' "$new" | try_saklasak replace "$id"
+	fi
+}
+
+toggle_fav() {
+	local id row
+	local -A is_fav=()
+
+	while IFS= read -r -d '' row; do
+		is_fav[${row%%:*}]=1
+	done < <(saklasak history --favourites --zero)
+
+	for id; do
+		if [[ ${is_fav[$id]} ]]; then
+			try_saklasak unfav "$id"
+		else
+			try_saklasak fav "$id"
+		fi
+	done
+}
+
+# Copy to the archive, or from the archive back to the default history.
+archive_entry() {
+	local dest=archive
+	[[ $History == archive ]] && dest=default
+	try_saklasak backup-item "$1" "$dest" && Status="Copied to $dest"
+}
+
+join_entries() {
+	if (( $# < 2 )); then
+		Status='Mark at least two entries to join'
+		return
+	fi
+	try_saklasak merge "$@"
+}
+
+diff_entries() {
+	local id files=()
+
+	if (( $# < 2 || $# > 3 )); then
+		Status='Mark two or three entries to diff'
+		return
+	fi
+	for id; do
+		if is_image "$id"; then
+			Status='Images cannot be diffed'
+			return
+		fi
+	done
+
+	for id; do
+		files+=("$(entry_to_temp_file "$id" diff.)")
+	done
+	run_editor "${Diff[@]}" "${files[@]}"
+	rm -f -- "${files[@]}"
+}
+
+qr_entry() {
+	local id=$1 file start
+
+	if is_image "$id"; then
+		Status='QR codes are not available for images'
+		return
+	fi
+	need qrencode || return
+
+	# An image left by a viewer that returned at once (below).
+	rm -f -- "$Tmp/$Script".qr.*.png
+	file=$(mktemp --suffix=.png "$Tmp/$Script.qr.XXXXXX") || return
+
+	# Shown after rofi closes. A viewer that stayed open a while waited for its
+	# window to close, so the image can go. One that returned at once handed
+	# it to an app that may not have read it yet (xdg-open on GNOME, KDE,
+	# XFCE): it is kept until the next QR code; $XDG_RUNTIME_DIR is cleared
+	# at logout.
+	{
+		saklasak get "$id" | "${QR[@]}" "$file" || { rm -f -- "$file"; exit; }
+		start=$EPOCHSECONDS
+		"${Viewer[@]}" "$file"
+		(( EPOCHSECONDS - start >= 3 )) && rm -f -- "$file"
+	} >/dev/null 2>&1 &
+	disown
+	State=quit
+}
+
+# Browse directories from $1 in rofi; print the one picked with "./".
+pick_dir() (
+	local dir=$1 picked
+	shopt -s nullglob dotglob # list hidden directories too
+
+	while :; do
+		cd -- "$dir" || return
+		picked=$(printf '%s\n' ../ ./ */ |
+			rofi_menu -no-custom -p Directory -mesg "$(escape_markup "$dir")" \
+				-selected-row 1) || return
+		case $picked in
+			./)  printf '%s' "$dir"; return ;;
+			../) dir=${dir%/*} dir=${dir:-/} ;;
+			*)   dir=${dir%/}/${picked%/} ;;
+		esac
+	done
+)
+
+save_entry() {
+	local id=$1 dir name file image failed suffix=
+
+	# Images are files in saklasak's store, named with their format's
+	# extension (.png, .jpg...); get-path fails for text.
+	if image=$(saklasak get-path "$id" 2>/dev/null); then
+		suffix=.${image##*.}
+	fi
+	dir=$(pick_dir "$HOME") || return
+	name=$(ask_text "Filename${suffix:+ ($suffix)}") || return
+	[[ $name ]] || return
+
+	# Give an image name without extension the image's one.
+	[[ $suffix && $name != *.* ]] && name+=$suffix
+	file=$dir/$name
+
+	if [[ -e $file ]] && ! confirm 'Overwrite?' "$file"; then
+		return
+	fi
+	if [[ $image ]]; then
+		cp -- "$image" "$file" 2>/dev/null || failed=1
+	else
+		saklasak get "$id" 2>/dev/null > "$file" || failed=1
+	fi
+	if [[ $failed ]]; then
+		Status="Cannot write $file"
+		return
+	fi
+	State=quit
+}
+
+# ================================================ actions on the history
+
+toggle_capture() {
+	if is_capturing; then
+		try_saklasak pause && Status='Capture paused'
+	else
+		try_saklasak resume && Status='Capture resumed'
+	fi
+}
+
+# Copy the history to NAME_DATE. A backup of a backup gets a new date
+# instead of a second one.
+backup_history() {
+	local base=$History date
+	[[ ${base#*_} =~ ^[1-9].*-[0-9]+$ ]] && base=${base%%_*}
+	printf -v date '%(%Y-%m-%d_%H-%M-%S)T' -1
+	try_saklasak backup-history "${base}_$date" && Status="Backed up to ${base}_$date"
+}
+
+clear_history() {
+	if [[ $History == archive ]] && ! confirm "Clear $History?" '' yes; then
+		return
+	fi
+	try_saklasak empty && State=quit
+}
+
+# Switch to history $1 and show all of it from the top, even if it is the
+# active one: Alt+1 in the default history leaves the favourites view.
+go_to_history() {
+	Favourites_Only=
+	Row=
+	try_saklasak switch-history "$1"
+}
+
+# Show only the favourites, or all entries again.
+toggle_favourites_only() {
+	if [[ $Favourites_Only ]]; then
+		Favourites_Only=
+	else
+		Favourites_Only=1
+	fi
+	Row= # the rows are different now
+}
+
+# ===================================================== actions on histories
+
+delete_history() {
+	local name=$1
+
+	if [[ $name == default || $name == archive ]]; then
+		Status="'$name' cannot be deleted"
+		return
+	fi
+	try_saklasak delete-history "$name" && return
+
+	# saklasak refuses a history with favourites unless forced: ask first.
+	[[ $Status == *--force* ]] || return
+	Status=
+	confirm 'Delete with favourites?' "$name" && try_saklasak delete-history --force "$name"
+}
+
+rename_history() {
+	local old=$1 new
+	new=$(ask_text "${Prompt_Prefix}Rename: $old ❯" "$old") || return
+	[[ $new && $new != "$old" ]] && try_saklasak rename-history "$old" "$new"
+}
+
+# ==================================================================== menus
+# Each menu sets State to the next one: history, histories or quit.
+
+# Read rofi's output in the history menu: one "index:text" line for each
+# marked entry, or for the selected one; index -1 is typed text that
+# matched nothing. Sets Picked (entry IDs), Typed and Row.
+read_picked() {
+	local line index
+	Picked=() Typed=
+
+	while IFS= read -r line; do
+		[[ $line ]] || continue
+		index=${line%%:*}
+		Typed=${line#*:}
+		if (( index >= 0 )); then
+			Picked+=("${IDs[index]}")
+			Row=$index # to reopen the menu there
+		fi
+	done <<< "$1"
+}
+
+# Return: put the picked entry on the clipboard, or add the typed text.
+accept_picked() {
+	if (( ${#Picked[@]} )); then
+		try_saklasak select "${Picked[-1]}"
+	elif [[ $Typed == *[![:space:]]* ]]; then
+		printf '%s' "$Typed" | try_saklasak add
+	fi
+}
+
+# Run an action on the whole history. Return 1 if it is not one of those.
+history_action() {
+	case $1 in
+		clear)      clear_history ;;
+		toggle)     toggle_capture ;;
+		backup)     backup_history ;;
+		histories)  State=histories ;;
+		favourites) toggle_favourites_only ;;
+		go_default) go_to_history default ;;
+		go_archive) go_to_history archive ;;
+		*)          return 1 ;;
+	esac
+	return 0
+}
+
+# Run an action on the picked entries. Single-entry actions use the last.
+entry_action() {
+	local last=${Picked[-1]}
+	case $1 in
+		delete)  try_saklasak delete "${Picked[@]}" ;;
+		fav)     toggle_fav "${Picked[@]}" ;;
+		join)    join_entries "${Picked[@]}" ;;
+		diff)    diff_entries "${Picked[@]}" ;;
+		edit)    edit_entry "$last" ;;
+		archive) archive_entry "$last" ;;
+		paste)   paste_entry "$last" ;;
+		qr)      qr_entry "$last" ;;
+		save)    save_entry "$last" ;;
+	esac
+}
+
+menu_history() {
+	local output code action
+
+	load_history
+	key_args "${History_Actions[@]}"
+	message_args "$(primary_line)"
+
+	output=$(print_rows "${Labels[@]}" |
+		rofi_menu -p "$Prompt_Prefix$History${Favourites_Only:+ ★}" -format 'i:s' -selected-row "${Row:-0}" \
+			-multi-select -ballot-selected-str "$Ballot" -ballot-unselected-str '' \
+			-kb-accept-alt "${Keys[mark]}" "${Key_Args[@]}" "${Message_Args[@]}")
+	code=$?
+	read_picked "$output"
+
+	State=quit
+	if (( code == 0 )); then
+		accept_picked
+		return
+	fi
+	(( code >= 10 )) || return # Escape
+
+	State=history
+	action=$(action_for "$code" "${History_Actions[@]}")
+	if ! history_action "$action" && (( ${#Picked[@]} )); then
+		entry_action "$action"
+	fi
+}
+
+menu_histories() {
+	local names=() active=0 i output code index name
+
+	# The active history is listed as "NAME *".
+	mapfile -t names < <(saklasak list-histories)
+	for i in "${!names[@]}"; do
+		[[ ${names[i]} == *' *' ]] && active=$i
+	done
+
+	key_args "${Histories_Actions[@]}"
+	message_args
+
+	output=$(print_rows "${names[@]}" |
+		rofi_menu -p "${Prompt_Prefix}Histories" -format 'i:s' \
+			-selected-row "${Histories_Row:-$active}" "${Key_Args[@]}" "${Message_Args[@]}")
+	code=$?
+	index=${output%%:*}
+	name=${output#*:}
+	name=${name% \*}
+	Histories_Row=
+
+	State=history
+	if (( code == 0 )); then
+		[[ $name ]] && try_saklasak switch-history "$name"
+		return
+	fi
+	(( code >= 10 )) || return # Escape: back to the history
+
+	State=histories
+	(( index >= 0 )) && Histories_Row=$index # to reopen the menu there
+	case $(action_for "$code" "${Histories_Actions[@]}") in
+		delete)    delete_history "$name" ;;
+		edit)      rename_history "$name" ;;
+		histories) State=history ;;
+	esac
+}
+
+# ===================================================================== main
+
+help_key() {
+	printf '  %-22s %s\n' "$1" "$2"
+}
+
+print_config() {
+	cat <<-EOF
+		# rofi-saklasak settings, with their defaults. Save as
+		# $Config
+		# and keep only the lines you change. To change one key, set it alone:
+		# Keys[qr]='Control+q'
+	EOF
+	awk '/^Config=/ { exit } p && !/^# shellcheck /; /^# Override any of these/ { p = 1 }' "${BASH_SOURCE[0]}" |
+		sed '${/^$/d}'
+}
+
+usage() {
+	cat <<-EOF
+		Usage: $Script [-H [NAME]] [-h] [--print-config] [SAKLASAK ARGS...]
+
+		  (none)            Show the clipboard history
+		  -H, --histories   Show the histories menu; with NAME, switch to it first
+		  -h, --help        Show this help
+		  --print-config    Print the settings, to start a config file
+		  *                 Run saklasak with the arguments
+
+		History menu
+	EOF
+	help_key 'Return' 'Select the entry, or add the typed text'
+	help_key "${Keys[mark]}" 'Mark the entry (delete, fav, join and diff use marks)'
+	help_key "${Keys[paste]}" 'Paste the entry into the focused window'
+	help_key "${Keys[delete]}" 'Delete'
+	help_key "${Keys[edit]}" 'Edit (images: view)'
+	help_key "${Keys[fav]}" 'Toggle favourite'
+	help_key "${Keys[archive]}" 'Copy to the archive (from the archive: to default)'
+	help_key "${Keys[join]}" 'Join the marked entries'
+	help_key "${Keys[diff]}" 'Diff two or three marked entries'
+	help_key "${Keys[qr]}" 'Show as QR code'
+	help_key "${Keys[save]}" 'Save to a file'
+	help_key "${Keys[go_default]}" 'Switch to the default history'
+	help_key "${Keys[go_archive]}" 'Switch to the archive'
+	help_key "${Keys[favourites]}" 'Show only the favourites, or all entries again'
+	help_key "${Keys[histories]}" 'Histories menu'
+	help_key "${Keys[backup]}" 'Back up the history as NAME_DATE'
+	help_key "${Keys[toggle]}" 'Pause/resume capture'
+	help_key "${Keys[clear]}" 'Clear the history'
+	printf '\nHistories menu\n'
+	help_key 'Return' 'Switch to the history, or create one named by the typed text'
+	help_key "${Keys[delete]}" 'Delete'
+	help_key "${Keys[edit]}" 'Rename'
+	help_key "${Keys[histories]}, Escape" 'Back to the history'
+	printf '\nSettings: %s\n' "$Config"
+}
+
+case $1 in
+	-h|--help)
+		usage
+		exit ;;
+	--print-config)
+		print_config
+		exit ;;
+	-H|--histories)
+		State=histories
+		if [[ $2 ]]; then
+			saklasak switch-history "$2" || exit
+			State=history
+		fi ;;
+	'')
+		State=history ;;
+	*)
+		exec saklasak "$@" ;;
+esac
+
+start_daemon
+while [[ $State != quit ]]; do
+	"menu_$State"
+done
