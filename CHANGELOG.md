@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.5.2] - 2026-12-20
+
 ### Fixed
 - Commands run while the daemon is still starting (`saklasak status`
   right after `saklasak daemon`, or at login while the display server
@@ -206,7 +208,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new database, opening retries while another process holds the lock, and
   write transactions start with `BEGIN IMMEDIATE`.
 
-[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.5.2...HEAD
+[v0.5.2]: https://github.com/yusufaktepe/saklasak/compare/v0.5.1...v0.5.2
 [v0.5.1]: https://github.com/yusufaktepe/saklasak/compare/v0.5.0...v0.5.1
 [v0.5.0]: https://github.com/yusufaktepe/saklasak/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/yusufaktepe/saklasak/compare/v0.3.2...v0.4.0
