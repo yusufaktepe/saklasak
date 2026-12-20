@@ -559,15 +559,21 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?,
-            EntryRef::Position(pos) => self
-                .conn
-                .query_row(
-                    "SELECT id FROM entries WHERE history_id = ?1
-                     ORDER BY seq DESC LIMIT 1 OFFSET ?2",
-                    params![h.id, pos as i64],
-                    |r| r.get(0),
-                )
-                .optional()?,
+            // SQLite takes a negative OFFSET as 0: a position past i64::MAX
+            // would wrap to one and name the newest entry. No history has
+            // that many entries anyway.
+            EntryRef::Position(pos) => match i64::try_from(pos) {
+                Ok(offset) => self
+                    .conn
+                    .query_row(
+                        "SELECT id FROM entries WHERE history_id = ?1
+                         ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+                        params![h.id, offset],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+                Err(_) => None,
+            },
         };
         found.ok_or_else(|| match r {
             EntryRef::Id(id) => anyhow!("no entry with ID {id} in history '{}'", h.name),
@@ -1166,6 +1172,10 @@ mod tests {
         assert_eq!(s.resolve(&h, EntryRef::Position(1)).unwrap(), a.id);
         assert_eq!(s.resolve(&h, EntryRef::Id(a.id)).unwrap(), a.id);
         assert!(s.resolve(&h, EntryRef::Position(2)).is_err());
+        // Past i64::MAX: not wrapped round to a negative offset, which
+        // SQLite would take as 0, the newest entry.
+        assert!(s.resolve(&h, EntryRef::Position(1 << 63)).is_err());
+        assert!(s.resolve(&h, EntryRef::Position(u64::MAX)).is_err());
         let other = s.create_history("other").unwrap();
         assert!(s.resolve(&other, EntryRef::Id(a.id)).is_err());
     }

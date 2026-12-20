@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- A position of 2^63 or more (`@9223372036854775808`) named the newest
+  entry instead of none, so `delete` with it removed that entry; it now
+  fails with "no entry at position".
 - `rofi-saklasak` pastes reliably on Wayland. With wtype (sway, Hyprland,
   niri...) the paste keys were often lost: they could arrive before the
   window had taken wtype's keymap, and wtype now waits for it. With
