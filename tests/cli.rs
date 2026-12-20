@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Env, png, write_file};
+use common::{BIN, Env, png, write_file};
 
 /// `history` output as lines.
 fn rows(env: &Env, args: &[&str]) -> Vec<String> {
@@ -610,4 +610,40 @@ fn entries_over_64_mib_are_skipped_by_default() {
     env.ok(&["max-entry-size", "off"]);
     assert_eq!(env.ok(&["max-entry-size"]), "off\n");
     env.ok_with(&["add"], &big);
+}
+
+#[test]
+fn a_closed_output_pipe_ends_commands_quietly() {
+    let env = Env::new();
+    env.add("one");
+    // Every command that prints, with its output going to a pipe whose
+    // reader is already gone: each write fails with a broken pipe, which
+    // `saklasak … | head -1` meets whenever head quits first.
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["completions", "zsh"],
+        &["history-size"],
+        &["get-history"],
+        &["get-type", "1"],
+        &["status"],
+        &["settings"],
+        &["history-limit"],
+        &["history"],
+        &["get", "1"],
+        &["add", "two"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = env
+            .command(BIN)
+            .args(args)
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {:?}: {stderr}", out.status);
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
 }

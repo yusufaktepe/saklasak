@@ -22,6 +22,24 @@ use output::Style;
 
 const HELP: &str = include_str!("help.txt");
 
+/// `print!` that returns a write error instead of panicking on it, so a
+/// reader that closes the pipe early (`saklasak completions zsh | head -1`)
+/// ends the command quietly: `main` treats a broken pipe as success.
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        write!(std::io::stdout(), $($arg)*)
+    }};
+}
+
+/// `println!` that returns a write error; see [`out!`].
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stdout(), $($arg)*)
+    }};
+}
+
 /// Run the command line; returns the process exit code.
 pub fn run() -> Result<std::process::ExitCode> {
     let mut parser = lexopt::Parser::from_env();
@@ -32,11 +50,11 @@ pub fn run() -> Result<std::process::ExitCode> {
                 .map_err(|_| anyhow!("command is not valid UTF-8"))?,
         ),
         Some(lexopt::Arg::Short('h') | lexopt::Arg::Long("help")) => {
-            print!("{HELP}");
+            out!("{HELP}")?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         Some(lexopt::Arg::Long("version")) => {
-            println!("saklasak {}", env!("CARGO_PKG_VERSION"));
+            outln!("saklasak {}", env!("CARGO_PKG_VERSION"))?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         Some(other) => return Err(other.unexpected().into()),
@@ -46,7 +64,7 @@ pub fn run() -> Result<std::process::ExitCode> {
     // Commands that do not need the database.
     match command.as_deref() {
         Some("help") => {
-            print!("{HELP}");
+            out!("{HELP}")?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         Some("daemon") => {
@@ -70,7 +88,7 @@ pub fn run() -> Result<std::process::ExitCode> {
                 Some("fish") => include_str!("../../completions/saklasak.fish"),
                 _ => bail!("usage: saklasak completions zsh|fish"),
             };
-            print!("{script}");
+            out!("{script}")?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         _ => {}
@@ -110,7 +128,7 @@ impl Ctx {
             "get-path" => self.get_path(p),
             "history-size" => {
                 Args::parse(p, &[], &[])?.expect(0, 0, "history-size")?;
-                println!("{}", self.store.count(&self.active()?)?);
+                outln!("{}", self.store.count(&self.active()?)?)?;
                 Ok(())
             }
             // Add and edit.
@@ -126,7 +144,7 @@ impl Ctx {
             "list-histories" => self.list_histories(p),
             "get-history" => {
                 Args::parse(p, &[], &[])?.expect(0, 0, "get-history")?;
-                println!("{}", self.active()?.name);
+                outln!("{}", self.active()?.name)?;
                 Ok(())
             }
             "switch-history" => self.switch_history(p),
@@ -192,7 +210,7 @@ impl Ctx {
         let clip = store::prepare(clip, &self.store.settings()?, false)?;
         let Stored { id, .. } = self.store.add(&h, &clip)?;
         self.sync(false)?;
-        println!("{id}");
+        outln!("{id}")?;
         Ok(())
     }
 
@@ -285,7 +303,7 @@ impl Ctx {
         let args = Args::parse(p, &[], &[])?;
         args.expect(1, 1, "get-type ID")?;
         let id = self.resolve(&self.active()?, &args.positional[0])?;
-        println!("{}", store::entry_mime(&self.store.entry(id)?));
+        outln!("{}", store::entry_mime(&self.store.entry(id)?))?;
         Ok(())
     }
 
@@ -349,7 +367,7 @@ impl Ctx {
         if stored.duplicate || top_before == Some(id) {
             self.sync(false)?;
         }
-        println!("{}", stored.id);
+        outln!("{}", stored.id)?;
         Ok(())
     }
 
@@ -453,7 +471,7 @@ impl Ctx {
         if dest.id == h.id && self.store.top(&h)? != top_before {
             self.sync(false)?;
         }
-        println!("{}", stored.id);
+        outln!("{}", stored.id)?;
         Ok(())
     }
 
@@ -520,10 +538,10 @@ impl Ctx {
             Some(backend) => format!("running ({backend})"),
             None => "not running".to_string(),
         };
-        println!(
+        outln!(
             "capture: {capture}\ndaemon: {daemon}\nhistory: {}",
             self.active()?.name
-        );
+        )?;
         Ok(())
     }
 
@@ -534,7 +552,7 @@ impl Ctx {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, &format!("{} [VALUE]", def.name))?;
         match args.text(0)? {
-            None => println!("{}", settings::display(&self.store.conn, def)?),
+            None => outln!("{}", settings::display(&self.store.conn, def)?)?,
             Some(value) => {
                 settings::set(&self.store.conn, def, &value)?;
                 match def.name {
@@ -550,11 +568,11 @@ impl Ctx {
     fn list_settings(&self, p: &mut lexopt::Parser) -> Result<()> {
         Args::parse(p, &[], &[])?.expect(0, 0, "settings")?;
         for def in settings::DEFS {
-            println!(
+            outln!(
                 "{:<16} {}",
                 def.name,
                 settings::display(&self.store.conn, def)?
-            );
+            )?;
         }
         Ok(())
     }

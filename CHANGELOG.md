@@ -19,6 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Unicode next-line, line and paragraph separators (U+0085, U+2028,
   U+2029) are no longer passed through; rofi cut a preview short at a
   paragraph separator.
+- Commands that print with nothing left to read their output (`saklasak
+  completions zsh | head -1`) end quietly instead of crashing with "failed
+  printing to stdout: Broken pipe", an error exit and a core dump.
 
 ## [v0.4.0] - 2026-12-18
 
