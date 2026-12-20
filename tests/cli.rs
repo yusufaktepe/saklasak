@@ -647,3 +647,39 @@ fn a_closed_output_pipe_ends_commands_quietly() {
         assert!(stderr.is_empty(), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn status_answers_at_once_while_the_daemon_starts() {
+    // An X server that accepts connections and never answers: the daemon
+    // waits there while connecting, as with a display server still starting.
+    let (listener, display) = (6100..6400)
+        .find_map(|port| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .ok()
+                .map(|l| (l, format!("127.0.0.1:{}", port - 6000)))
+        })
+        .expect("a free port for the fake X server");
+    let env = Env::with_vars(vec![("DISPLAY".into(), display)]);
+    let mut daemon = env
+        .command(BIN)
+        .arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // No socket until it is ready: told at once that no daemon runs, rather
+    // than waiting for a reply until giving up.
+    let start = std::time::Instant::now();
+    let status = env.ok(&["status"]);
+    let took = start.elapsed();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    drop(listener);
+    assert!(status.contains("daemon: not running"), "{status}");
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "status took {took:?}"
+    );
+}

@@ -38,24 +38,27 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     return_large_buffers();
     // Block the signals before any thread exists so all threads inherit it.
     let signals = signal_fd()?;
+    refuse_if_running(&paths.socket)?;
+    let store = Store::open(paths)?;
+    let (files, rows) = store.cleanup_orphans()?;
+    if files + rows > 0 {
+        verbose!("removed {files} unused image file(s) and {rows} broken entry(s)");
+    }
+    crate::db::maybe_incremental_vacuum(&store.conn)?;
+    let backend = clipboard::connect()?;
+    // Listen only once ready to answer. A client connecting earlier would
+    // wait for a reply until it gave up, which can take long when the
+    // display server is still starting; with no socket yet it learns at once
+    // that no daemon runs.
     let listener = bind(&paths.socket)?;
-    let result = (|| {
-        let store = Store::open(paths)?;
-        let (files, rows) = store.cleanup_orphans()?;
-        if files + rows > 0 {
-            verbose!("removed {files} unused image file(s) and {rows} broken entry(s)");
-        }
-        crate::db::maybe_incremental_vacuum(&store.conn)?;
-        let backend = clipboard::connect()?;
-        eprintln!("saklasak: watching the clipboard ({})", backend.name());
-        Daemon {
-            store,
-            backend,
-            listener,
-            quit: false,
-        }
-        .run(signals)
-    })();
+    eprintln!("saklasak: watching the clipboard ({})", backend.name());
+    let result = Daemon {
+        store,
+        backend,
+        listener,
+        quit: false,
+    }
+    .run(signals);
     let _ = std::fs::remove_file(&paths.socket);
     result
 }
@@ -241,8 +244,9 @@ impl Daemon {
     }
 }
 
-/// Bind the IPC socket, refusing to start if another daemon answers on it.
-fn bind(path: &Path) -> Result<UnixListener> {
+/// Refuse to start if another daemon answers on the socket, before doing
+/// any work: two daemons would clean up and capture for the same data.
+fn refuse_if_running(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -250,6 +254,15 @@ fn bind(path: &Path) -> Result<UnixListener> {
             .create(dir)?;
         check_socket_dir(dir)?;
     }
+    if UnixStream::connect(path).is_ok() {
+        bail!("another saklasak daemon is already running");
+    }
+    Ok(())
+}
+
+/// Bind the IPC socket, refusing to start if another daemon answers on it:
+/// one may have started since [`refuse_if_running`].
+fn bind(path: &Path) -> Result<UnixListener> {
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
         Err(e) if e.kind() == ErrorKind::AddrInUse => {

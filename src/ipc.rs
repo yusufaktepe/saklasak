@@ -9,7 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+
+/// How long to wait for the daemon's reply.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A request from the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +58,23 @@ pub fn send(socket: &Path, req: Request) -> Result<Option<String>> {
         }
         Err(e) => return Err(e.into()),
     };
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    writeln!(stream, "{}", req.as_str())?;
-    stream.shutdown(std::net::Shutdown::Write)?;
+    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
     let mut reply = String::new();
-    stream.take(4096).read_to_string(&mut reply)?;
+    let exchange = (|| {
+        writeln!(stream, "{}", req.as_str())?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        (&stream).take(4096).read_to_string(&mut reply)
+    })();
+    match exchange {
+        Ok(_) => {}
+        // A timeout shows as "Resource temporarily unavailable" otherwise.
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => bail!(
+            "the daemon did not answer within {} seconds",
+            REPLY_TIMEOUT.as_secs()
+        ),
+        Err(e) => return Err(e).context("cannot talk to the daemon"),
+    }
     let reply = reply.trim_end();
     match reply.split_once(' ').unwrap_or((reply, "")) {
         ("ok", detail) => Ok(Some(detail.to_string())),

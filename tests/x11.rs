@@ -34,3 +34,18 @@ fn string_target_is_latin1() {
     });
     assert_eq!(x.paste(&env, "STRING").as_deref(), Some(&b"na\xefve ?"[..]));
 }
+
+/// A second daemon is refused, and does not take the first one's socket
+/// away when it gives up.
+#[test]
+fn a_second_daemon_is_refused() {
+    use common::display::Display;
+    let Some(x) = display() else { return };
+    let env = common::Env::with_vars(x.vars());
+    let _daemon = env.daemon();
+    let second = env.run_with(&["daemon"], b"");
+    assert!(!second.status.success());
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("already running"), "{stderr}");
+    assert!(env.ok(&["status"]).contains("daemon: running (x11)"));
+}

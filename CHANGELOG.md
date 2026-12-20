@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Commands run while the daemon is still starting (`saklasak status`
+  right after `saklasak daemon`, or at login while the display server
+  starts) no longer wait 5 seconds and fail with "Resource temporarily
+  unavailable": the daemon opens its socket only once it can answer, so
+  they report at once that no daemon runs. A daemon that does not answer
+  in time is now reported as such.
+
 ## [v0.5.1] - 2026-12-20
 
 ### Fixed
