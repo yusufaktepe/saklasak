@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `rofi-saklasak` pastes reliably on Wayland. With wtype (sway, Hyprland,
+  niri...) the paste keys were often lost: they could arrive before the
+  window had taken wtype's keymap, and wtype now waits for it. With
+  ydotool (KDE, GNOME) they could arrive before the window had the focus
+  back; ydotool now waits a moment first (`Paste_Delay`, 0.2 seconds).
+
 ## [v0.5.0] - 2026-12-20
 
 ### Added

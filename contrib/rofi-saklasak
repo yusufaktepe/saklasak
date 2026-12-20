@@ -30,6 +30,10 @@ Editor=(in_terminal ${EDITOR:-nvim})              # edit action
 Diff=()                                           # diff action; empty: Editor -d
 Viewer=(xdg-open)                                 # images, QR codes
 QR=(qrencode -s 10 -d 300 -v 8 -l H -o)           # followed by the PNG path
+# With ydotool (KDE, GNOME), a modifier still held from the paste key joins
+# the pasting keys, which then do nothing: release it at once, or give paste
+# a key without one that rofi leaves free, such as Keys[paste]='F2'.
+Paste_Delay=0.2                                   # ydotool (KDE): seconds for the focus to return
 Primary_Length=90                                 # 0: do not show the primary
 Primary_Color='#868686'
 Status_Color='#868686'                            # status, right of the prompt
@@ -284,10 +288,15 @@ primary_line() {
 press_paste_keys() {
 	if [[ -z $WAYLAND_DISPLAY ]]; then
 		xdotool key --clearmodifiers shift+Insert
-	elif command -v wtype >/dev/null && wtype -M shift -k Insert -m shift 2>/dev/null; then
+	# wtype sends its own keymap first; keys sent at once can arrive before
+	# the window has taken it, and be lost: -s waits for it, in ms.
+	elif command -v wtype >/dev/null && wtype -s 50 -M shift -k Insert -m shift 2>/dev/null; then
 		: # done: the compositor has the virtual keyboard protocol
 	else
-		# KDE has no virtual keyboard protocol; ydotool needs ydotoold.
+		# KDE and GNOME have no virtual keyboard protocol; ydotool needs
+		# ydotoold. Its keys go to whatever has the focus, which rofi has
+		# just left: wait for the compositor to give it back.
+		sleep "$Paste_Delay"
 		ydotool key 42:1 110:1 110:0 42:0 # evdev codes: Shift, Insert
 	fi
 }
@@ -712,7 +721,7 @@ usage() {
 	EOF
 	help_key 'Return' 'Select the entry, or add the typed text'
 	help_key "${Keys[mark]}" 'Mark the entry (delete, fav, join and diff use marks)'
-	help_key "${Keys[paste]}" 'Paste the entry into the focused window'
+	help_key "${Keys[paste]}" 'Paste the entry into the focused window (KDE: release the keys at once)'
 	help_key "${Keys[delete]}" 'Delete'
 	help_key "${Keys[edit]}" 'Edit (images: view)'
 	help_key "${Keys[fav]}" 'Toggle favourite'
