@@ -378,13 +378,20 @@ impl Store {
             bail!("the default history cannot be renamed");
         }
         check_history_name(dest)?;
+        // Checked under the write lock, so the name cannot be taken, nor the
+        // history deleted, between the check and the rename.
+        let tx = self.write_tx()?;
         if self.history_by_name(dest)?.is_some() {
             bail!("history '{dest}' already exists");
         }
-        self.conn.execute(
+        let renamed = tx.execute(
             "UPDATE histories SET name = ?1 WHERE id = ?2",
             params![dest, src.id],
         )?;
+        if renamed == 0 {
+            bail!("no history named '{}'", src.name);
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1765,6 +1772,40 @@ mod tests {
 
         assert!(copier.join().unwrap().is_err(), "copied a deleted entry");
         assert_eq!(deleter.count(&dest).unwrap(), 0);
+    }
+
+    /// A rename waiting for the write lock while its new name is taken, or
+    /// its history deleted, fails with a plain message.
+    #[test]
+    fn rename_history_sees_changes_made_while_it_waits() {
+        let (_dir, open) = shared_store();
+        let other = open();
+        let work = other.create_history("work").unwrap();
+        let rename = |to: &'static str| {
+            let open = open.clone();
+            let work = work.clone();
+            std::thread::spawn(move || open().rename_history(&work, to))
+        };
+
+        let tx = other.write_tx().unwrap();
+        let renamer = rename("job");
+        let_it_wait();
+        other.create_history("job").unwrap();
+        tx.commit().unwrap();
+        let err = renamer.join().unwrap().unwrap_err().to_string();
+        assert_eq!(err, "history 'job' already exists");
+
+        let tx = other.write_tx().unwrap();
+        let renamer = rename("task");
+        let_it_wait();
+        other
+            .conn
+            .execute("DELETE FROM histories WHERE id = ?1", [work.id])
+            .unwrap();
+        tx.commit().unwrap();
+        let err = renamer.join().unwrap().unwrap_err().to_string();
+        assert_eq!(err, "no history named 'work'");
+        assert!(other.history_by_name("task").unwrap().is_none());
     }
 
     /// Cleanup in one process must not delete an image another process has

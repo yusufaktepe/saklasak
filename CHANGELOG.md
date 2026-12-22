@@ -79,6 +79,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changed meanwhile, and an entry deleted meanwhile was reported as
   copied, with the ID 0. It now reads the entry under the lock it copies
   it with.
+- `saklasak rename-history` racing another command reported SQLite's
+  "UNIQUE constraint failed" when the name was taken meanwhile, and
+  success when the history had been deleted. Both now fail with the
+  usual messages.
 
 ## [v0.5.2] - 2026-12-20
 
