@@ -63,7 +63,7 @@ _saklasak() {
     'ignore-trailing:print or set trailing whitespace handling'
     'max-entry-size:print or set the largest entry stored'
     'set-primary:print or set whether commands also set the primary selection'
-    'compact:remove unused files and rebuild the database'
+    'compact:remove unused image files and rebuild the database'
     'completions:print a shell completion script'
     'help:show help'
   )

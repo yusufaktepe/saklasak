@@ -69,7 +69,7 @@ complete -c saklasak -n $top -a images-support -d 'Image capture on or off'
 complete -c saklasak -n $top -a ignore-trailing -d 'Trailing whitespace handling'
 complete -c saklasak -n $top -a max-entry-size -d 'Largest entry stored'
 complete -c saklasak -n $top -a set-primary -d 'Also set the primary selection'
-complete -c saklasak -n $top -a compact -d 'Reclaim database space'
+complete -c saklasak -n $top -a compact -d 'Remove unused image files and rebuild the database'
 complete -c saklasak -n $top -a completions -d 'Print a completion script'
 
 # Listing flags.
