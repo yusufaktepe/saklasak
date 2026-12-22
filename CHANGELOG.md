@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   backup tool, a database browser, `saklasak compact`). Maintenance now
   reclaims every free page at once and never waits for another program:
   if the database is busy it is retried after the next copy.
+- The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
+  Building with Rust 1.88, as advertised before, failed.
 
 ## [v0.5.2] - 2026-12-20
 

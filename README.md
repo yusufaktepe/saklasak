@@ -39,7 +39,7 @@ cargo install --locked saklasak
 This builds a release binary and installs it in cargo's `bin` directory
 (`~/.cargo/bin`, or `$CARGO_HOME/bin` when `CARGO_HOME` is set); run it
 again to update, and `cargo uninstall saklasak` removes it. It needs Rust
-1.88 or newer and a C compiler. The systemd unit and the
+1.89 or newer and a C compiler. The systemd unit and the
 [frontends](#frontends) are not installed this way; take them from a release
 archive or the source tree.
 

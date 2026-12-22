@@ -2,8 +2,8 @@
 name = "saklasak"
 version = "0.5.2"
 edition = "2024"
-# let chains and slice::as_chunks
-rust-version = "1.88"
+# rusqlite 0.44 (let chains and slice::as_chunks need 1.88)
+rust-version = "1.89"
 description = "Clipboard history manager for X11 and Wayland with a SQLite-backed daemon"
 license = "MIT"
 repository = "https://github.com/yusufaktepe/saklasak"
