@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Automatic database maintenance could stall the daemon for up to 5
+  seconds per copy, ignoring new copies and commands meanwhile. Once 256
+  or more pages were free, each capture reclaimed only one of them and
+  then waited for any other program reading or writing the database (a
+  backup tool, a database browser, `saklasak compact`). Maintenance now
+  reclaims every free page at once and never waits for another program:
+  if the database is busy it is retried after the next copy.
+
 ## [v0.5.2] - 2026-12-20
 
 ### Fixed

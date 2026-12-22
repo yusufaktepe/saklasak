@@ -9,7 +9,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
+
+/// How long a connection waits for another one's lock before failing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Characters of each text entry stored in `entries.preview`, so listings
 /// never read the full text. Must match the literal in migration v2.
@@ -113,7 +116,7 @@ pub fn open_in_memory() -> Result<Connection> {
 
 /// Configure the connection, set up a new database and run migrations.
 fn init(conn: &Connection) -> Result<()> {
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     // Switching the journal mode needs an exclusive lock, so do it only once,
     // on a new database; WAL is persistent. auto_vacuum only takes effect
@@ -196,18 +199,38 @@ fn migrate(conn: &Connection) -> Result<()> {
     result
 }
 
-/// Reclaim free pages a few at a time if enough have accumulated.
+/// Reclaim free pages once enough have accumulated, and shrink the WAL.
 ///
 /// The database uses `auto_vacuum = INCREMENTAL`, so this is cheap and never
-/// rewrites the whole file the way `VACUUM` does.
+/// rewrites the whole file the way `VACUUM` does. The daemon runs it on its
+/// only thread, so it never waits for another connection: while one holds a
+/// lock it is skipped, and tried again after the next capture.
 pub fn maybe_incremental_vacuum(conn: &Connection) -> Result<()> {
     const THRESHOLD_PAGES: i64 = 256;
     let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    if free >= THRESHOLD_PAGES {
-        conn.execute_batch("PRAGMA incremental_vacuum;")?;
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    if free < THRESHOLD_PAGES {
+        return Ok(());
     }
-    Ok(())
+    conn.busy_timeout(Duration::ZERO)?;
+    let result = (|| {
+        // Each step frees one page and returns an empty row; a single step
+        // (as `execute_batch` takes) would free just one.
+        let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+        // Without a busy handler, a checkpoint that would wait for readers
+        // does what it can instead, as PASSIVE does.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    })();
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    match result {
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if matches!(e.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
+        {
+            Ok(())
+        }
+        other => Ok(other?),
+    }
 }
 
 /// Rebuild the whole database file (`saklasak compact`).
@@ -220,6 +243,68 @@ pub fn vacuum(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table of ~1.6 MB deleted again: about 400 free pages.
+    fn free_some_pages(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS filler (data BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             INSERT INTO filler SELECT randomblob(8000) FROM n;
+             DELETE FROM filler;",
+        )
+        .unwrap();
+    }
+
+    fn free_pages(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// `PRAGMA incremental_vacuum` frees one page per step: all of them are
+    /// reclaimed, not just the first.
+    #[test]
+    fn incremental_vacuum_frees_every_free_page() {
+        let conn = open_in_memory().unwrap();
+        free_some_pages(&conn);
+        assert!(free_pages(&conn) >= 256, "{}", free_pages(&conn));
+        maybe_incremental_vacuum(&conn).unwrap();
+        assert_eq!(free_pages(&conn), 0);
+    }
+
+    /// Maintenance runs on the daemon's only thread: it must not wait for
+    /// another connection, reading or writing.
+    #[test]
+    fn maintenance_does_not_wait_for_other_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let conn = open(&path).unwrap();
+        let other = open(&path).unwrap();
+        let quick = |what: &str| {
+            let start = std::time::Instant::now();
+            maybe_incremental_vacuum(&conn).unwrap();
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(1), "{what}: took {took:?}");
+        };
+
+        // A reader: the pages are freed; the checkpoint does what it can.
+        free_some_pages(&conn);
+        other
+            .execute_batch("BEGIN; SELECT count(*) FROM meta;")
+            .unwrap();
+        quick("with a reader");
+        assert_eq!(free_pages(&conn), 0);
+        other.execute_batch("COMMIT").unwrap();
+
+        // A writer: skipped, and left for the next time.
+        free_some_pages(&conn);
+        let before = free_pages(&conn);
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        quick("with a writer");
+        assert_eq!(free_pages(&conn), before);
+        other.execute_batch("COMMIT").unwrap();
+        maybe_incremental_vacuum(&conn).unwrap();
+        assert_eq!(free_pages(&conn), 0);
+    }
 
     #[test]
     fn preview_length_matches_migration() {
