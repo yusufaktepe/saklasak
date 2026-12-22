@@ -337,6 +337,15 @@ fn favourites_and_delete() {
     assert_eq!(rows(&env, &["--favourites", "--raw"]), ["d", "a"]);
     env.ok(&["unfav", "4"]);
     assert_eq!(rows(&env, &["--favourites", "--raw"]), ["a"]);
+    // One argument that does not resolve changes nothing, wherever it is.
+    for args in [["fav", "2", "999"], ["fav", "999", "2"]] {
+        assert!(env.fail(&args).contains("no entry with ID 999"));
+        assert_eq!(rows(&env, &["--favourites", "--raw"]), ["a"]);
+    }
+    for args in [["unfav", "1", "@99"], ["unfav", "@99", "1"]] {
+        assert!(env.fail(&args).contains("no entry at position"));
+        assert_eq!(rows(&env, &["--favourites", "--raw"]), ["a"]);
+    }
     // Positions are resolved before anything is deleted; favourites go too.
     env.ok(&["delete", "@0", "@1", "1"]);
     assert_eq!(rows(&env, &["--raw"]), ["b"]);

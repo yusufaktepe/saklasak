@@ -42,6 +42,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   entries' total size in memory. It now checks the merged size, and
   refuses image entries, before loading any content, and builds the
   result one entry at a time.
+- `saklasak fav` and `unfav` with an ID or position that does not
+  resolve no longer change the entries named before it: like `delete`,
+  they now change nothing unless every argument resolves.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was

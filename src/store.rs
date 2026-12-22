@@ -827,11 +827,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_favourite(&self, id: i64, favourite: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE entries SET favourite = ?1 WHERE id = ?2",
-            params![favourite, id],
-        )?;
+    /// Mark or unmark entries by ID, all in one transaction.
+    pub fn set_favourites(&self, ids: &[i64], favourite: bool) -> Result<()> {
+        let tx = self.write_tx()?;
+        let mut stmt = tx.prepare("UPDATE entries SET favourite = ?1 WHERE id = ?2")?;
+        for id in ids {
+            stmt.execute(params![favourite, id])?;
+        }
+        drop(stmt);
+        tx.commit()?;
         Ok(())
     }
 
@@ -1288,7 +1292,7 @@ mod tests {
         set(&s.conn, def("history-limit").unwrap(), "2").unwrap();
         let h = s.active_history().unwrap();
         let fav = add_text(&s, &h, "keep");
-        s.set_favourite(fav.id, true).unwrap();
+        s.set_favourites(&[fav.id], true).unwrap();
         let a = add_text(&s, &h, "a");
         let b = add_text(&s, &h, "b");
         let c = add_text(&s, &h, "c");
@@ -1350,7 +1354,7 @@ mod tests {
         let h = s.active_history().unwrap();
         let a = add_text(&s, &h, "a");
         let b = add_text(&s, &h, "b");
-        s.set_favourite(a.id, true).unwrap();
+        s.set_favourites(&[a.id], true).unwrap();
 
         // In place: same ID and position; trailing whitespace is preserved.
         let r = s.replace(&h, a.id, &Clip::Text("A \n".into())).unwrap();
@@ -1542,7 +1546,7 @@ mod tests {
 
         let work = s.create_history("work").unwrap();
         let e = add_text(&s, &work, "w");
-        s.set_favourite(e.id, true).unwrap();
+        s.set_favourites(&[e.id], true).unwrap();
         s.set_active_history(&work).unwrap();
         s.rename_history(&work, "job").unwrap();
         assert_eq!(s.active_history().unwrap().name, "job");

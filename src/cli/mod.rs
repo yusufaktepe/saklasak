@@ -417,10 +417,14 @@ impl Ctx {
         let args = Args::parse(p, &[], &[])?;
         args.expect(1, usize::MAX, if on { "fav ID..." } else { "unfav ID..." })?;
         let h = self.active()?;
-        for arg in &args.positional {
-            self.store.set_favourite(self.resolve(&h, arg)?, on)?;
-        }
-        Ok(())
+        // Resolve every argument first, so one that does not resolve
+        // changes nothing, as with delete.
+        let ids = args
+            .positional
+            .iter()
+            .map(|a| self.resolve(&h, a))
+            .collect::<Result<Vec<_>>>()?;
+        self.store.set_favourites(&ids, on)
     }
 
     fn delete(&self, p: &mut lexopt::Parser) -> Result<()> {
