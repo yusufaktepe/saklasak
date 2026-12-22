@@ -328,9 +328,14 @@ run_editor() {
 	fi
 }
 
+# Whether file $1 ends in a newline.
+ends_in_newline() {
+	[[ -s $1 && $(tail -c 1 -- "$1" | tr -d '\n' | wc -c) -eq 0 ]]
+}
+
 # Edit a text entry in Editor; show an image in Viewer.
 edit_entry() {
-	local id=$1 file old new paused
+	local id=$1 file orig paused
 
 	if is_image "$id"; then
 		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
@@ -338,16 +343,19 @@ edit_entry() {
 		return
 	fi
 
+	# The text is kept in files, compared and stored as they are: a shell
+	# variable would drop NUL characters and trailing newlines.
 	file=$(entry_to_temp_file "$id") || return
-	old=$(< "$file")
+	orig=$(mktemp "$Tmp/$Script.XXXXXX") || { rm -f -- "$file"; return; }
+	cp -- "$file" "$orig"
 
 	# Do not capture what is copied in the editor. If the script is ended
-	# meanwhile (logout, kill), still resume capture and remove the file; bash
+	# meanwhile (logout, kill), still resume capture and remove the files; bash
 	# runs no EXIT trap on a signal it does not trap, so these exit through it.
 	if is_capturing && saklasak pause; then
 		paused=1
-		# shellcheck disable=SC2064 # $file is expanded now, on purpose
-		trap "saklasak resume; rm -f -- $(printf '%q' "$file")" EXIT
+		# shellcheck disable=SC2064 # the paths are expanded now, on purpose
+		trap "saklasak resume; rm -f -- $(printf '%q ' "$file" "$orig")" EXIT
 		trap 'exit 1' HUP INT TERM
 	fi
 	run_editor "${Editor[@]}" "$file"
@@ -356,15 +364,19 @@ edit_entry() {
 		saklasak resume
 	fi
 
-	new=$(< "$file")
-	rm -f -- "$file"
+	# Editors end the files they save with a newline: drop it if the entry
+	# had none, so saving without a change changes nothing.
+	if ! ends_in_newline "$orig" && ends_in_newline "$file"; then
+		truncate -s -1 -- "$file"
+	fi
 
 	# Change the entry by ID: positions may have shifted meanwhile.
-	if [[ $new != *[![:space:]]* ]]; then
+	if [[ $(tr -d '[:space:]' < "$file" | wc -c) -eq 0 ]]; then
 		try_saklasak delete "$id" # emptied: delete it
-	elif [[ $new != "$old" ]]; then
-		printf '%s' "$new" | try_saklasak replace "$id"
+	elif ! cmp -s -- "$orig" "$file"; then
+		try_saklasak replace "$id" < "$file"
 	fi
+	rm -f -- "$file" "$orig"
 }
 
 toggle_fav() {

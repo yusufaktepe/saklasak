@@ -240,17 +240,25 @@ accept() {
 	fi
 }
 
+# Whether file $1 ends in a newline.
+ends_in_newline() {
+	[[ -s $1 && $(tail -c 1 -- "$1" | tr -d '\n' | wc -c) -eq 0 ]]
+}
+
 # Edit a text entry in Editor, here; open an image in Viewer.
 edit() {
-	local id=$1 file old new paused
+	local id=$1 file orig paused
 
 	if is_image "$id"; then
 		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
 		return
 	fi
+	# The text is kept in files, compared and stored as they are: a shell
+	# variable would drop NUL characters and trailing newlines.
 	file=$(mktemp "$State/edit.XXXXXX") || return
+	orig=$(mktemp "$State/orig.XXXXXX") || return
 	saklasak get "$id" > "$file"
-	old=$(< "$file")
+	cp -- "$file" "$orig"
 
 	# Do not capture what is copied in the editor. If the script is ended
 	# meanwhile, still resume capture; bash runs no EXIT trap on a signal it
@@ -266,14 +274,19 @@ edit() {
 		saklasak resume
 	fi
 
-	new=$(< "$file")
-	rm -f -- "$file"
-	# Change the entry by ID: positions may have shifted meanwhile.
-	if [[ $new != *[![:space:]]* ]]; then
-		try_saklasak delete "$id" && say "Emptied, so deleted"
-	elif [[ $new != "$old" ]]; then
-		printf '%s' "$new" | try_saklasak replace "$id"
+	# Editors end the files they save with a newline: drop it if the entry
+	# had none, so saving without a change changes nothing.
+	if ! ends_in_newline "$orig" && ends_in_newline "$file"; then
+		truncate -s -1 -- "$file"
 	fi
+
+	# Change the entry by ID: positions may have shifted meanwhile.
+	if [[ $(tr -d '[:space:]' < "$file" | wc -c) -eq 0 ]]; then
+		try_saklasak delete "$id" && say "Emptied, so deleted"
+	elif ! cmp -s -- "$orig" "$file"; then
+		try_saklasak replace "$id" < "$file"
+	fi
+	rm -f -- "$file" "$orig"
 }
 
 toggle_fav() {

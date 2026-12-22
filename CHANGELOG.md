@@ -37,6 +37,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   more than 5 seconds, such as a long `saklasak compact`. It now starts
   at once, and leaves the cleanup of unused images it does at startup for
   the next time.
+- Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
+  what was not edited: the entry lost its final newlines and any NUL
+  characters, and an edit that only added or removed final newlines was
+  ignored. The final newline an editor adds on saving is still dropped
+  when the entry had none, so saving without a change changes nothing.
 
 ## [v0.5.2] - 2026-12-20
 
