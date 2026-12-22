@@ -449,7 +449,7 @@ impl Ctx {
         args.expect(0, 0, "list-histories [--raw]")?;
         let active = self.active()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
-        for (h, _) in self.store.list_histories()? {
+        for h in self.store.list_histories()? {
             let mark = if h.id == active.id && !args.has("--raw") {
                 " *"
             } else {

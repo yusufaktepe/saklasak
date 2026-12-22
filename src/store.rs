@@ -359,21 +359,16 @@ impl Store {
         Ok(h)
     }
 
-    /// All histories with their entry counts, sorted by name.
-    pub fn list_histories(&self) -> Result<Vec<(History, u64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT h.id, h.name, count(e.id) FROM histories h
-             LEFT JOIN entries e ON e.history_id = h.id
-             GROUP BY h.id ORDER BY h.name",
-        )?;
+    /// All histories, sorted by name.
+    pub fn list_histories(&self) -> Result<Vec<History>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name FROM histories ORDER BY name")?;
         let rows = stmt.query_map([], |r| {
-            Ok((
-                History {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                },
-                r.get::<_, i64>(2)? as u64,
-            ))
+            Ok(History {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -984,7 +979,7 @@ impl Store {
     /// Prune every history to the current `history-limit`.
     pub fn enforce_limit(&self) -> Result<()> {
         let limit = self.settings()?.history_limit;
-        for (h, _) in self.list_histories()? {
+        for h in self.list_histories()? {
             let pruned = self.prune(&h, limit)?;
             self.release_images(&pruned)?;
         }
