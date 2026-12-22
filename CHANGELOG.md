@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
+  Building with Rust 1.88, as advertised before, failed.
+
 ### Fixed
 - Automatic database maintenance could stall the daemon for up to 5
   seconds per copy, ignoring new copies and commands meanwhile. Once 256
@@ -15,36 +19,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the next copy. It reclaims up to 8 MiB per copy, so even a large
   cleanup never holds the daemon for long: the rest follows with the next
   copies, or at once with `saklasak compact`.
-- The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
-  Building with Rust 1.88, as advertised before, failed.
-- `saklasak search` held the full text of every entry in memory at once,
-  matching or not, though it shows only previews: a search over a history
-  with many large entries could use hundreds of megabytes. It now holds
-  one at a time, and is faster.
-- Commands that read content (`add`, `add-image`, `replace`,
-  `replace-image` and `saklasak < input`) read all of it before checking
-  `max-entry-size`, so oversized input still cost its full size in time
-  and memory, and endless input was never refused. They now stop reading
-  as soon as the input passes the limit. The limit now counts trailing
-  whitespace that `ignore-trailing` removes, for text from stdin and as an
-  argument alike, as the daemon already did.
-- Text previews no longer hide that text was cut. A preview with Windows
-  line endings (CRLF) could end without "…" though more text followed,
-  and text containing a NUL character was shown only up to it. Previews
-  of entries stored with a NUL character before this release are
-  repaired by `saklasak compact`.
-- The daemon failed to start when another program held the database for
-  more than 5 seconds, such as a long `saklasak compact`. It now starts
-  at once, and leaves the cleanup of unused images it does at startup for
-  the next time.
-- `saklasak merge` loaded and joined every entry before checking
-  `max-entry-size`, so a merge it then refused could use twice the
-  entries' total size in memory. It now checks the merged size, and
-  refuses image entries, before loading any content, and builds the
-  result one entry at a time.
-- `saklasak fav` and `unfav` with an ID or position that does not
-  resolve no longer change the entries named before it: like `delete`,
-  they now change nothing unless every argument resolves.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was
@@ -54,6 +28,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the runtime directory when they are ended meanwhile (logout, `kill`):
   `rofi-saklasak` during a diff, or an edit while capture was already
   paused, and `fzf-saklasak` on logout.
+- Text previews no longer hide that text was cut. A preview with Windows
+  line endings (CRLF) could end without "…" though more text followed,
+  and text containing a NUL character was shown only up to it. Previews
+  of entries stored with a NUL character before this release are
+  repaired by `saklasak compact`.
+- `saklasak search` held the full text of every entry in memory at once,
+  matching or not, though it shows only previews: a search over a history
+  with many large entries could use hundreds of megabytes. It now holds
+  one at a time, and is faster.
+- The daemon failed to start when another program held the database for
+  more than 5 seconds, such as a long `saklasak compact`. It now starts
+  at once, and leaves the cleanup of unused images it does at startup for
+  the next time.
+- Commands that read content (`add`, `add-image`, `replace`,
+  `replace-image` and `saklasak < input`) read all of it before checking
+  `max-entry-size`, so oversized input still cost its full size in time
+  and memory, and endless input was never refused. They now stop reading
+  as soon as the input passes the limit. The limit now counts trailing
+  whitespace that `ignore-trailing` removes, for text from stdin and as an
+  argument alike, as the daemon already did.
+- `saklasak merge` loaded and joined every entry before checking
+  `max-entry-size`, so a merge it then refused could use twice the
+  entries' total size in memory. It now checks the merged size, and
+  refuses image entries, before loading any content, and builds the
+  result one entry at a time.
+- `saklasak fav` and `unfav` with an ID or position that does not
+  resolve no longer change the entries named before it: like `delete`,
+  they now change nothing unless every argument resolves.
 - Changing `ignore-trailing` while a copy was being stored could leave
   that entry, or the copies around the change, with duplicate checks for
   the old value, so later copies of the same text were stored again.
