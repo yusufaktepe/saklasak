@@ -811,16 +811,18 @@ impl Store {
 
     /// Move an entry to the top of its history.
     pub fn touch(&self, id: i64) -> Result<()> {
+        // Under the write lock, so no entry stored meanwhile gets the same seq.
+        let tx = self.write_tx()?;
         let history: i64 =
-            self.conn
-                .query_row("SELECT history_id FROM entries WHERE id = ?1", [id], |r| {
-                    r.get(0)
-                })?;
+            tx.query_row("SELECT history_id FROM entries WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
         let seq = self.next_seq(history)?;
-        self.conn.execute(
+        tx.execute(
             "UPDATE entries SET seq = ?1 WHERE id = ?2",
             params![seq, id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1593,10 +1595,12 @@ mod tests {
         assert!(!tmp.exists(), "stale temporary file kept");
     }
 
-    /// An add waiting for the write lock while ignore-trailing changes must
-    /// hash for the new value, or it would not find its copies again.
-    #[test]
-    fn add_follows_ignore_trailing_changed_while_it_waits() {
+    /// A store on disk and a way to open more connections to it, as other
+    /// processes would. Keep the directory alive while they are in use.
+    fn shared_store() -> (
+        tempfile::TempDir,
+        impl Fn() -> Store + Clone + Send + 'static,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
         std::fs::create_dir(&images).unwrap();
@@ -1604,6 +1608,20 @@ mod tests {
             conn: crate::db::open(&db).unwrap(),
             images: ImageStore::new(&images),
         };
+        (dir, open)
+    }
+
+    /// Let a thread started on another connection reach its wait for the
+    /// write lock.
+    fn let_it_wait() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    /// An add waiting for the write lock while ignore-trailing changes must
+    /// hash for the new value, or it would not find its copies again.
+    #[test]
+    fn add_follows_ignore_trailing_changed_while_it_waits() {
+        let (_dir, open) = shared_store();
         let changer = open();
         let h = changer.active_history().unwrap();
         add_text(&changer, &h, "foo");
@@ -1629,13 +1647,7 @@ mod tests {
     /// favourite must see it, and refuse without force.
     #[test]
     fn delete_history_sees_a_favourite_marked_while_it_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
-        std::fs::create_dir(&images).unwrap();
-        let open = move || Store {
-            conn: crate::db::open(&db).unwrap(),
-            images: ImageStore::new(&images),
-        };
+        let (_dir, open) = shared_store();
         let marker = open();
         let work = marker.create_history("work").unwrap();
         let e = add_text(&marker, &work, "keep");
@@ -1661,17 +1673,51 @@ mod tests {
         assert!(marker.entry(e.id).unwrap().favourite);
     }
 
+    /// A select whose entry moves up while another process stores a copy
+    /// must not give both the same position.
+    #[test]
+    fn touch_and_a_new_copy_get_distinct_positions() {
+        let (_dir, open) = shared_store();
+        let writer = open();
+        let h = writer.active_history().unwrap();
+        let old = add_text(&writer, &h, "old");
+        add_text(&writer, &h, "newer");
+
+        // A copy is being stored while the select runs.
+        let tx = writer.write_tx().unwrap();
+        let toucher = {
+            let open = open.clone();
+            std::thread::spawn(move || open().touch(old.id).unwrap())
+        };
+        let_it_wait();
+        let clip = Clip::Text("copied".into());
+        let seq = writer.next_seq(h.id).unwrap();
+        writer
+            .insert(h.id, &clip, &content_hash(&clip, false), seq)
+            .unwrap();
+        tx.commit().unwrap();
+        toucher.join().unwrap();
+
+        let seqs: Vec<i64> = writer
+            .conn
+            .prepare("SELECT seq FROM entries WHERE history_id = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([h.id], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "entries share a position: {seqs:?}"
+        );
+        assert_eq!(writer.top(&h).unwrap(), Some(old.id));
+    }
+
     /// Cleanup in one process must not delete an image another process has
     /// just written but not yet committed a row for.
     #[test]
     fn cleanup_waits_for_an_image_being_added() {
-        let dir = tempfile::tempdir().unwrap();
-        let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
-        std::fs::create_dir(&images).unwrap();
-        let open = move || Store {
-            conn: crate::db::open(&db).unwrap(),
-            images: ImageStore::new(&images),
-        };
+        let (_dir, open) = shared_store();
         let writer = open();
         let h = writer.active_history().unwrap();
         let clip = image_clip(tiny_png()).unwrap();
