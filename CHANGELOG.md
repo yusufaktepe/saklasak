@@ -31,6 +31,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in `rofi-saklasak` was created as `new`. `fzf-saklasak` also deleted
   or renamed `work` when the history picked was `work` followed by
   spaces. The menus now act on exact names.
+- `saklasak delete-history` without `--force` could delete a favourite:
+  it checked for favourites before waiting for the database, so an entry
+  marked as a favourite meanwhile was deleted with the history. The check
+  now runs under the same lock as the deletion.
 - The frontends no longer leave temporary files holding entry text in
   the runtime directory when they are ended meanwhile (logout, `kill`):
   `rofi-saklasak` during a diff, or an edit while capture was already

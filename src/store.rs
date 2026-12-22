@@ -399,13 +399,15 @@ impl Store {
         if h.name == DEFAULT_HISTORY {
             bail!("the default history cannot be deleted");
         }
+        // Checked under the write lock, so no favourite can be added between
+        // the check and the deletion.
+        let tx = self.write_tx()?;
         if !force && self.favourite_count(h)? > 0 {
             bail!(
                 "history '{}' has favourites; use --force to delete it anyway",
                 h.name
             );
         }
-        let tx = self.write_tx()?;
         let paths = self.delete_where("history_id = ?1", params![h.id])?;
         tx.execute("DELETE FROM histories WHERE id = ?1", [h.id])?;
         tx.commit()?;
@@ -1626,6 +1628,42 @@ mod tests {
         let stored = adder.join().unwrap();
         assert!(stored.duplicate, "\"foo  \" was stored as a new entry");
         assert_eq!(changer.count(&h).unwrap(), 1);
+    }
+
+    /// A deletion waiting for the write lock while another process marks a
+    /// favourite must see it, and refuse without force.
+    #[test]
+    fn delete_history_sees_a_favourite_marked_while_it_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
+        std::fs::create_dir(&images).unwrap();
+        let open = move || Store {
+            conn: crate::db::open(&db).unwrap(),
+            images: ImageStore::new(&images),
+        };
+        let marker = open();
+        let work = marker.create_history("work").unwrap();
+        let e = add_text(&marker, &work, "keep");
+
+        // The favourite is marked while the deletion waits for the lock.
+        let tx = marker.write_tx().unwrap();
+        let deleter = {
+            let open = open.clone();
+            let work = work.clone();
+            std::thread::spawn(move || open().delete_history(&work, false))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        marker
+            .conn
+            .execute("UPDATE entries SET favourite = 1 WHERE id = ?1", [e.id])
+            .unwrap();
+        tx.commit().unwrap();
+
+        assert!(
+            deleter.join().unwrap().is_err(),
+            "a history with a favourite was deleted without force"
+        );
+        assert!(marker.entry(e.id).unwrap().favourite);
     }
 
     /// Cleanup in one process must not delete an image another process has
