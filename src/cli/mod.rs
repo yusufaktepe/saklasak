@@ -16,7 +16,7 @@ use crate::ipc::{self, Request};
 use crate::model::{Clip, Kind};
 use crate::paths::Paths;
 use crate::settings;
-use crate::store::{self, EntryRef, History, ListQuery, Store, Stored};
+use crate::store::{self, EntryRef, History, ListQuery, Rejected, Store, Stored};
 use args::Args;
 use output::Style;
 
@@ -203,6 +203,11 @@ impl Ctx {
         Ok(())
     }
 
+    /// The `max-entry-size` limit, applied while input is read.
+    fn max_size(&self) -> Result<Option<u64>> {
+        Ok(self.store.settings()?.max_entry_size)
+    }
+
     /// Validate and store new content at the top of the active history,
     /// publish it and print its ID.
     fn store_new(&self, clip: Clip) -> Result<()> {
@@ -325,12 +330,12 @@ impl Ctx {
     fn add(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, "add [TEXT]")?;
-        self.store_new(Clip::Text(text_input(&args, 0)?))
+        self.store_new(Clip::Text(text_input(&args, 0, self.max_size()?)?))
     }
 
     /// `saklasak < input`: store text, or an image if the input is one.
     fn add_piped(&self) -> Result<()> {
-        let data = read_stdin()?;
+        let data = read_stdin(self.max_size()?)?;
         match String::from_utf8(data) {
             Ok(text) => self.store_new(Clip::Text(text)),
             Err(e) => self.store_new(
@@ -343,7 +348,7 @@ impl Ctx {
     fn add_image(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, "add-image [FILE|-]")?;
-        self.store_new(store::image_clip(file_input(&args, 0)?)?)
+        self.store_new(store::image_clip(file_input(&args, 0, self.max_size()?)?)?)
     }
 
     fn replace(&self, p: &mut lexopt::Parser, kind: Kind) -> Result<()> {
@@ -352,11 +357,11 @@ impl Ctx {
         let clip = match kind {
             Kind::Text => {
                 args.expect(1, 2, "replace ID [TEXT]")?;
-                Clip::Text(text_input(&args, 1)?)
+                Clip::Text(text_input(&args, 1, self.max_size()?)?)
             }
             Kind::Image => {
                 args.expect(1, 2, "replace-image ID [FILE|-]")?;
-                store::image_clip(file_input(&args, 1)?)?
+                store::image_clip(file_input(&args, 1, self.max_size()?)?)?
             }
         };
         let id = self.resolve(&h, &args.positional[0])?;
@@ -588,31 +593,53 @@ impl Ctx {
     }
 }
 
-fn read_stdin() -> Result<Vec<u8>> {
+/// All of `r`, failing as soon as it passes `max` bytes instead of reading
+/// on: the daemon stops reading the clipboard the same way.
+fn read_limited(mut r: impl Read, max: Option<u64>) -> io::Result<Result<Vec<u8>, Rejected>> {
     let mut data = Vec::new();
-    io::stdin()
-        .lock()
-        .read_to_end(&mut data)
-        .context("cannot read stdin")?;
-    Ok(data)
+    match max {
+        None => {
+            r.read_to_end(&mut data)?;
+        }
+        Some(max) => {
+            r.take(max.saturating_add(1)).read_to_end(&mut data)?;
+            if data.len() as u64 > max {
+                return Ok(Err(Rejected::TooLarge));
+            }
+        }
+    }
+    Ok(Ok(data))
+}
+
+fn read_stdin(max: Option<u64>) -> Result<Vec<u8>> {
+    Ok(read_limited(io::stdin().lock(), max).context("cannot read stdin")??)
 }
 
 /// Text from positional argument `i`, or stdin when it is absent.
-fn text_input(args: &Args, i: usize) -> Result<String> {
+fn text_input(args: &Args, i: usize, max: Option<u64>) -> Result<String> {
     match args.text(i)? {
         Some(t) => Ok(t),
-        None => String::from_utf8(read_stdin()?)
+        None => String::from_utf8(read_stdin(max)?)
             .map_err(|_| anyhow!("input is not valid UTF-8 text; use add-image for images")),
     }
 }
 
 /// Bytes of the file named by positional argument `i`; stdin when it is
 /// absent or `-`.
-fn file_input(args: &Args, i: usize) -> Result<Vec<u8>> {
+fn file_input(args: &Args, i: usize, max: Option<u64>) -> Result<Vec<u8>> {
     match args.positional.get(i) {
         Some(path) if path != "-" => {
-            std::fs::read(path).with_context(|| format!("cannot read {}", path.to_string_lossy()))
+            let read = || -> io::Result<Result<Vec<u8>, Rejected>> {
+                let file = std::fs::File::open(path)?;
+                // A regular file too large is refused without reading it.
+                let meta = file.metadata()?;
+                if meta.is_file() && max.is_some_and(|max| meta.len() > max) {
+                    return Ok(Err(Rejected::TooLarge));
+                }
+                read_limited(file, max)
+            };
+            Ok(read().with_context(|| format!("cannot read {}", path.to_string_lossy()))??)
         }
-        _ => read_stdin(),
+        _ => read_stdin(max),
     }
 }

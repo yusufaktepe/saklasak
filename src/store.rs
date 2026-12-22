@@ -82,19 +82,23 @@ impl std::error::Error for Rejected {}
 /// whitespace is stripped unless `preserve_trailing` is set (used by
 /// `replace`, which keeps the text exactly as given).
 pub fn prepare(clip: Clip, s: &Settings, preserve_trailing: bool) -> Result<Clip, Rejected> {
-    let clip = match clip {
+    match &clip {
         Clip::Text(t) if t.trim().is_empty() => return Err(Rejected::Blank),
+        Clip::Image { .. } if !s.images => return Err(Rejected::ImagesDisabled),
+        _ => {}
+    }
+    // The size as given counts, trailing whitespace included: the daemon
+    // and the CLI stop reading content at the limit, before any is stripped.
+    if s.max_entry_size.is_some_and(|max| clip.size() as u64 > max) {
+        return Err(Rejected::TooLarge);
+    }
+    Ok(match clip {
         Clip::Text(mut t) if s.ignore_trailing && !preserve_trailing => {
             t.truncate(t.trim_end().len());
             Clip::Text(t)
         }
-        Clip::Image { .. } if !s.images => return Err(Rejected::ImagesDisabled),
         other => other,
-    };
-    match s.max_entry_size {
-        Some(max) if clip.size() as u64 > max => Err(Rejected::TooLarge),
-        _ => Ok(clip),
-    }
+    })
 }
 
 /// Result of storing content.
@@ -1070,6 +1074,11 @@ mod tests {
         st.max_entry_size = Some(2);
         assert_eq!(
             prepare(Clip::Text("abc".into()), &st, false),
+            Err(Rejected::TooLarge)
+        );
+        // Trailing whitespace counts, though it is then stripped.
+        assert_eq!(
+            prepare(Clip::Text("a \n".into()), &st, false),
             Err(Rejected::TooLarge)
         );
         st.images = false;

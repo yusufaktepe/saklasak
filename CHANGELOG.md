@@ -18,6 +18,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `saklasak search` held the full text of every match in memory until it
   finished printing, though it shows only a preview: a search matching
   many large entries could use hundreds of megabytes.
+- Commands that read content (`add`, `add-image`, `replace`,
+  `replace-image` and `saklasak < input`) read all of it before checking
+  `max-entry-size`, so oversized input still cost its full size in time
+  and memory, and endless input was never refused. They now stop reading
+  as soon as the input passes the limit. The limit now counts trailing
+  whitespace that `ignore-trailing` removes, for text from stdin and as an
+  argument alike, as the daemon already did.
 
 ## [v0.5.2] - 2026-12-20
 

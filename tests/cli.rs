@@ -599,6 +599,82 @@ fn daemon_refuses_a_socket_directory_others_can_write() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("other users can write to it"));
 }
 
+/// Run saklasak with `args` on stdin that never ends; the error it exits with.
+/// Fails if it keeps reading.
+fn fail_on_endless_stdin(env: &Env, args: &[&str]) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = env
+        .command(BIN)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Writing fails once saklasak stops reading and exits.
+    std::thread::spawn(move || while stdin.write_all(&[b'x'; 1 << 16]).is_ok() {});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("saklasak {args:?} kept reading past max-entry-size");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn input_past_max_entry_size_is_not_read_on() {
+    let env = Env::new();
+    env.ok(&["max-entry-size", "1k"]);
+    for args in [
+        &["add"][..],
+        &[],
+        &["add-image"],
+        &["add-image", "-"],
+        &["replace", "@0"],
+    ] {
+        assert!(
+            fail_on_endless_stdin(&env, args).contains("larger than max-entry-size"),
+            "{args:?}"
+        );
+    }
+    // Files: one too large on disk, and one without end.
+    let mut data = png(1, 1, 0);
+    data.resize(2048, 0);
+    let big = write_file(env.dir.path(), "big.png", &data);
+    let big = big.to_str().unwrap();
+    assert!(
+        env.fail(&["add-image", big])
+            .contains("larger than max-entry-size")
+    );
+    assert!(
+        env.fail(&["add-image", "/dev/zero"])
+            .contains("larger than max-entry-size")
+    );
+    // The limit counts trailing whitespace that ignore-trailing strips,
+    // from stdin, as an argument and when the daemon captures.
+    env.ok(&["ignore-trailing", "on"]);
+    let padded = format!("text{}", "\n".repeat(1024));
+    assert!(
+        String::from_utf8_lossy(&env.run_with(&["add"], padded.as_bytes()).stderr)
+            .contains("larger than max-entry-size")
+    );
+    assert!(
+        env.fail(&["add", &padded])
+            .contains("larger than max-entry-size")
+    );
+    assert_eq!(env.ok(&["history-size"]), "0\n");
+    env.ok_with(&["add"], &padded.as_bytes()[..1024]);
+    assert_eq!(env.ok(&["history-size"]), "1\n");
+}
+
 #[test]
 fn entries_over_64_mib_are_skipped_by_default() {
     let env = Env::new();
