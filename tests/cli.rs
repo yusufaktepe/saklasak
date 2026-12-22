@@ -599,6 +599,50 @@ fn daemon_refuses_a_socket_directory_others_can_write() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("other users can write to it"));
 }
 
+#[test]
+fn previews_show_every_cut_and_nul() {
+    let env = Env::new();
+    let preview = |args: &[&str]| -> String {
+        let out = env.ok(args);
+        out.lines()
+            .next()
+            .unwrap()
+            .split_once(": ")
+            .unwrap()
+            .1
+            .to_string()
+    };
+    // A CRLF counts as one character, and the text still ends in "…"
+    // when more follows.
+    for (text, shown) in [
+        ("a\r\nbc", "a↵b…"),
+        ("a\r\nb", "a↵b"),
+        ("\r\n\r\n\r\n\r\nx", "↵↵↵…"),
+        ("x\r\n\r\n", "x↵↵"),
+    ] {
+        env.ok_with(&["add"], text.as_bytes());
+        assert_eq!(
+            preview(&["history", "--preview-length", "3"]),
+            shown,
+            "{text:?}"
+        );
+        let found = preview(&["search", "--preview-length", "3", text.trim_end()]);
+        assert_eq!(found, shown, "search {text:?}");
+    }
+    let crlf = "\r\n".repeat(700) + "x";
+    env.ok_with(&["add"], crlf.as_bytes());
+    assert_eq!(
+        preview(&["history", "--preview-length", "600"]),
+        "↵".repeat(600) + "…"
+    );
+
+    // Text after a NUL character is shown too, NUL as a space.
+    env.ok_with(&["add"], b"a\0bc");
+    assert_eq!(preview(&["history"]), "a bc");
+    assert_eq!(preview(&["history", "--preview-length", "2000"]), "a bc");
+    assert_eq!(preview(&["search", "bc"]), "a bc");
+}
+
 /// Run saklasak with `args` on stdin that never ends; the error it exits with.
 /// Fails if it keeps reading.
 fn fail_on_endless_stdin(env: &Env, args: &[&str]) -> String {

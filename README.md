@@ -169,8 +169,9 @@ Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself, and
   moving an entry to the top does not change its ID.
 - **Compaction.** The database uses incremental auto-vacuum: the daemon
   returns free pages in small steps once enough accumulate, so it never
-  blocks for long. `saklasak compact` runs a full `VACUUM` and removes image
-  files that no entry references.
+  blocks for long. `saklasak compact` runs a full `VACUUM`, removes image
+  files that no entry references and rebuilds text previews that earlier
+  versions stored incomplete.
 - **Rich formats.** When it takes ownership, saklasak offers the text or the
   image it stored. Extra formats such as `text/html` from a browser are not
   kept.

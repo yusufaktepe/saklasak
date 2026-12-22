@@ -10,6 +10,7 @@
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::db::PREVIEW_CHARS;
@@ -155,6 +156,53 @@ struct Columns<'a> {
 
 /// Columns read by [`entry_from_row`]; `?` placeholders are filled by callers.
 const ENTRY_COLUMNS: &str = "id, kind, mime, size, width, height, favourite, created";
+
+/// The first `n` characters of `t`.
+fn first_chars(t: &str, n: u64) -> &str {
+    match usize::try_from(n)
+        .ok()
+        .and_then(|n| t.char_indices().nth(n))
+    {
+        Some((cut, _)) => &t[..cut],
+        None => t,
+    }
+}
+
+/// The stored preview of `text`. It is cut here rather than with SQLite's
+/// substr(), which stops at the first NUL character.
+fn stored_preview(text: &str) -> &str {
+    first_chars(text, PREVIEW_CHARS)
+}
+
+/// Text from column `i`, at most `max_chars` characters of it. A BLOB is a
+/// byte prefix of the text and may end inside a character, which is dropped.
+fn text_prefix(r: &Row, i: usize, max_chars: Option<u64>) -> rusqlite::Result<Option<String>> {
+    let bytes = match r.get_ref(i)? {
+        ValueRef::Null => return Ok(None),
+        ValueRef::Text(b) | ValueRef::Blob(b) => b,
+        _ => {
+            return Err(rusqlite::Error::InvalidColumnType(
+                i,
+                "text".into(),
+                r.get_ref(i)?.data_type(),
+            ));
+        }
+    };
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap()
+        }
+        Err(e) => return Err(rusqlite::Error::Utf8Error(i, e)),
+    };
+    Ok(Some(
+        match max_chars {
+            Some(n) => first_chars(text, n),
+            None => text,
+        }
+        .to_owned(),
+    ))
+}
 
 fn entry_from_row(r: &Row, position: u64, text: Option<String>) -> rusqlite::Result<EntryInfo> {
     let dims = match (r.get::<_, Option<u32>>(4)?, r.get::<_, Option<u32>>(5)?) {
@@ -427,11 +475,9 @@ impl Store {
         let stored = if let Some(id) = existing {
             match clip {
                 Clip::Text(t) => tx.execute(
-                    &format!(
-                        "UPDATE entries SET text = ?1, preview = substr(?1, 1, {PREVIEW_CHARS}),
-                                size = ?2, seq = ?3 WHERE id = ?4"
-                    ),
-                    params![t, t.len() as i64, seq, id],
+                    "UPDATE entries SET text = ?1, preview = ?5,
+                                size = ?2, seq = ?3 WHERE id = ?4",
+                    params![t, t.len() as i64, seq, id, stored_preview(t)],
                 )?,
                 Clip::Image { .. } => tx.execute(
                     "UPDATE entries SET seq = ?1 WHERE id = ?2",
@@ -484,12 +530,9 @@ impl Store {
     fn insert(&self, history: i64, clip: &Clip, hash: &[u8; 16], seq: i64) -> Result<()> {
         let c = self.columns(clip, hash)?;
         self.conn.execute(
-            &format!(
-                "INSERT INTO entries (history_id, kind, mime, text, preview, path, hash, size,
+            "INSERT INTO entries (history_id, kind, mime, text, preview, path, hash, size,
                                       width, height, created, seq)
-                 VALUES (?1, ?2, ?3, ?4, substr(?4, 1, {PREVIEW_CHARS}), ?5, ?6, ?7, ?8, ?9,
-                         ?10, ?11)"
-            ),
+                 VALUES (?1, ?2, ?3, ?4, ?12, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 history,
                 c.kind as i64,
@@ -501,7 +544,8 @@ impl Store {
                 c.dims.map(|d| d.0),
                 c.dims.map(|d| d.1),
                 now(),
-                seq
+                seq,
+                c.text.map(stored_preview),
             ],
         )?;
         Ok(())
@@ -671,11 +715,17 @@ impl Store {
 
     /// Entries of `h`, newest first, with positions in the full history.
     pub fn list(&self, h: &History, q: &ListQuery) -> Result<Vec<EntryInfo>> {
-        // A search needs the full text; a plain listing fetches only the
-        // characters the preview shows (+1 so truncation can be detected),
-        // from the stored preview when it is long enough.
-        let chars: i64 = match (&q.contains, q.preview_chars) {
-            (None, Some(n)) => n as i64 + 1,
+        // A preview of n characters ends in "…" when more follow. A CRLF
+        // shows as one character, so 2n + 1 characters always tell.
+        let want = q.preview_chars.map(|n| {
+            n.saturating_mul(2)
+                .saturating_add(1)
+                .min(i64::MAX as u64 / 4)
+        });
+        // A search needs the full text; a plain listing fetches only `want`
+        // characters, from the stored preview when it is long enough.
+        let chars: i64 = match (&q.contains, want) {
+            (None, Some(n)) => n as i64,
             _ => -1,
         };
         let sql = format!(
@@ -683,11 +733,14 @@ impl Store {
             // column it references into a temporary table, which would read
             // each large text in full. The text is looked up afterwards.
             "SELECT {cols}, w.pos,
+                    -- Prefixes are taken from the text as bytes, 4 per character,
+                    -- and cut to characters by text_prefix(): SQLite's string
+                    -- functions stop at the first NUL character.
                     CASE WHEN ?2 < 0 THEN e.text
                          -- No preview: written by an older daemon still running.
                          WHEN ?2 <= {PREVIEW_CHARS}
-                              THEN coalesce(substr(e.preview, 1, ?2), substr(e.text, 1, ?2))
-                         ELSE substr(e.text, 1, ?2) END
+                              THEN coalesce(e.preview, substr(CAST(e.text AS BLOB), 1, ?2 * 4))
+                         ELSE substr(CAST(e.text AS BLOB), 1, ?2 * 4) END
              FROM (SELECT id, row_number() OVER (ORDER BY seq DESC) - 1 AS pos,
                           favourite, kind
                    FROM entries WHERE history_id = ?1) w
@@ -705,7 +758,10 @@ impl Store {
         let searching = q.contains.is_some();
         let rows = stmt.query_map(
             params![h.id, chars, q.favourites, searching, q.images],
-            |r| entry_from_row(r, r.get::<_, i64>(8)? as u64, r.get(9)?),
+            |r| {
+                let text = text_prefix(r, 9, if searching { None } else { want })?;
+                entry_from_row(r, r.get::<_, i64>(8)? as u64, text)
+            },
         )?;
 
         let needle = q.contains.as_ref().map(|n| {
@@ -730,11 +786,12 @@ impl Store {
                 }
                 // Keep only what the preview needs, and free the rest:
                 // truncating alone keeps the full text's allocation.
-                if let (Some(t), Some(n)) = (e.text.as_mut(), q.preview_chars)
-                    && let Some((cut, _)) = t.char_indices().nth(n as usize + 1)
-                {
-                    t.truncate(cut);
-                    t.shrink_to_fit();
+                if let (Some(t), Some(n)) = (e.text.as_mut(), want) {
+                    let cut = first_chars(t, n).len();
+                    if cut < t.len() {
+                        t.truncate(cut);
+                        t.shrink_to_fit();
+                    }
                 }
             }
             out.push(e);
@@ -800,22 +857,22 @@ impl Store {
                 })?;
             old_paths = self.delete_where("id = ?1", [id])?;
             let seq = self.next_seq(h.id)?;
+            let text = match clip {
+                Clip::Text(t) => Some(t.as_str()),
+                _ => None,
+            };
             tx.execute(
-                &format!(
-                    "UPDATE entries SET seq = ?1, favourite = favourite OR ?2,
+                "UPDATE entries SET seq = ?1, favourite = favourite OR ?2,
                             text = coalesce(?3, text),
-                            preview = coalesce(substr(?3, 1, {PREVIEW_CHARS}), preview),
-                            size = ?4 WHERE id = ?5"
-                ),
+                            preview = coalesce(?6, preview),
+                            size = ?4 WHERE id = ?5",
                 params![
                     seq,
                     fav,
-                    match clip {
-                        Clip::Text(t) => Some(t.as_str()),
-                        _ => None,
-                    },
+                    text,
                     clip.size() as i64,
-                    other
+                    other,
+                    text.map(stored_preview),
                 ],
             )?;
             Stored {
@@ -828,11 +885,9 @@ impl Store {
                 vec![tx.query_row("SELECT path FROM entries WHERE id = ?1", [id], |r| r.get(0))?];
             let c = self.columns(clip, &hash)?;
             tx.execute(
-                &format!(
-                    "UPDATE entries SET kind = ?1, mime = ?2, text = ?3,
-                            preview = substr(?3, 1, {PREVIEW_CHARS}), path = ?4, hash = ?5,
-                            size = ?6, width = ?7, height = ?8 WHERE id = ?9"
-                ),
+                "UPDATE entries SET kind = ?1, mime = ?2, text = ?3,
+                            preview = ?10, path = ?4, hash = ?5,
+                            size = ?6, width = ?7, height = ?8 WHERE id = ?9",
                 params![
                     c.kind as i64,
                     clip.mime(),
@@ -842,7 +897,8 @@ impl Store {
                     clip.size() as i64,
                     c.dims.map(|d| d.0),
                     c.dims.map(|d| d.1),
-                    id
+                    id,
+                    c.text.map(stored_preview),
                 ],
             )?;
             Stored {
@@ -941,6 +997,41 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Rebuild stored previews that are missing (written by an old version)
+    /// or were cut short at a NUL character by earlier versions.
+    /// Returns how many were rebuilt.
+    pub fn rebuild_previews(&self) -> Result<usize> {
+        let tx = self.write_tx()?;
+        // IDs first, then one text at a time: these texts may be large.
+        let ids = {
+            // instr() on BLOBs compares bytes, so it sees past a NUL.
+            let mut stmt = tx.prepare(
+                "SELECT id FROM entries
+                 WHERE kind = 0 AND text IS NOT NULL
+                   AND (preview IS NULL OR instr(CAST(text AS BLOB), x'00') > 0)",
+            )?;
+            stmt.query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut read = tx.prepare("SELECT text, preview FROM entries WHERE id = ?1")?;
+        let mut rebuilt = 0;
+        for id in ids {
+            let (text, preview): (String, Option<String>) =
+                read.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let fresh = stored_preview(&text);
+            if preview.as_deref() != Some(fresh) {
+                tx.execute(
+                    "UPDATE entries SET preview = ?1 WHERE id = ?2",
+                    params![fresh, id],
+                )?;
+                rebuilt += 1;
+            }
+        }
+        drop(read);
+        tx.commit()?;
+        Ok(rebuilt)
     }
 
     /// Delete image files no entry references, and entries whose image file
@@ -1265,7 +1356,7 @@ mod tests {
             ..Default::default()
         };
         let rows = s.list(&h, &q).unwrap();
-        assert_eq!(rows[1].text.as_deref(), Some("Hell"));
+        assert_eq!(rows[1].text.as_deref(), Some("Hello w"));
         assert_eq!(rows[1].position, 1);
 
         let q = ListQuery {
@@ -1299,10 +1390,63 @@ mod tests {
             assert_eq!(rows.len(), 3);
             for e in rows {
                 let t = e.text.unwrap();
-                assert_eq!(t, "x".repeat(101));
+                assert_eq!(t, "x".repeat(201));
                 assert!(t.capacity() < 1024, "kept {} bytes", t.capacity());
             }
         }
+    }
+
+    #[test]
+    fn previews_survive_nul_and_split_characters() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let texts = |chars: Option<u64>| -> Vec<String> {
+            let q = ListQuery {
+                preview_chars: chars,
+                ..Default::default()
+            };
+            s.list(&h, &q)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.text.unwrap())
+                .collect()
+        };
+        // Past the stored preview the text is read as bytes, which here end
+        // in the middle of an "é".
+        let long = format!("a{}", "é".repeat(5000));
+        add_text(&s, &h, &long);
+        assert_eq!(texts(Some(600)), [first_chars(&long, 1201)]);
+        add_text(&s, &h, "a\0bc");
+        assert_eq!(texts(Some(3))[0], "a\0bc");
+        assert_eq!(texts(Some(600))[0], "a\0bc");
+    }
+
+    #[test]
+    fn compact_rebuilds_short_and_missing_previews() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let nul = add_text(&s, &h, "a\0bc");
+        let old = add_text(&s, &h, "written by an old daemon");
+        add_text(&s, &h, "fine");
+        // What earlier versions stored.
+        s.conn
+            .execute("UPDATE entries SET preview = substr(text, 1, 1024)", [])
+            .unwrap();
+        s.conn
+            .execute("UPDATE entries SET preview = NULL WHERE id = ?1", [old.id])
+            .unwrap();
+        let preview = |id: i64| -> Option<String> {
+            s.conn
+                .query_row("SELECT preview FROM entries WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(preview(nul.id).as_deref(), Some("a"));
+        assert_eq!(s.rebuild_previews().unwrap(), 2);
+        assert_eq!(preview(nul.id).as_deref(), Some("a\0bc"));
+        assert_eq!(preview(old.id).as_deref(), Some("written by an old daemon"));
+        assert_eq!(s.rebuild_previews().unwrap(), 0);
     }
 
     #[test]
@@ -1323,8 +1467,8 @@ mod tests {
         let long = "x".repeat(3000);
         let a = add_text(&s, &h, &long);
         // Within the stored preview, and beyond it (read from the text).
-        assert_eq!(preview(Some(10)), ["x".repeat(11)]);
-        assert_eq!(preview(Some(2000)), ["x".repeat(2001)]);
+        assert_eq!(preview(Some(10)), ["x".repeat(21)]);
+        assert_eq!(preview(Some(1000)), ["x".repeat(2001)]);
         assert_eq!(preview(None), [long]);
 
         // Replacing and re-adding keep the stored preview in step.
@@ -1340,7 +1484,7 @@ mod tests {
         s.conn
             .execute("UPDATE entries SET preview = NULL", [])
             .unwrap();
-        assert_eq!(preview(Some(3)), ["new ", "othe"]);
+        assert_eq!(preview(Some(3)), ["new tex", "other"]);
 
         // Copies carry the preview.
         s.conn

@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as soon as the input passes the limit. The limit now counts trailing
   whitespace that `ignore-trailing` removes, for text from stdin and as an
   argument alike, as the daemon already did.
+- Text previews no longer hide that text was cut. A preview with Windows
+  line endings (CRLF) could end without "…" though more text followed,
+  and text containing a NUL character was shown only up to it. Previews
+  of entries stored with a NUL character before this release are
+  repaired by `saklasak compact`.
 
 ## [v0.5.2] - 2026-12-20
 

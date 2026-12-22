@@ -585,6 +585,7 @@ impl Ctx {
     fn compact(&self, p: &mut lexopt::Parser) -> Result<()> {
         Args::parse(p, &[], &[])?.expect(0, 0, "compact")?;
         let (files, rows) = self.store.cleanup_orphans()?;
+        self.store.rebuild_previews()?;
         crate::db::vacuum(&self.store.conn)?;
         if files + rows > 0 {
             eprintln!("removed {files} unused image file(s) and {rows} broken entry(s)");
