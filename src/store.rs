@@ -931,11 +931,12 @@ impl Store {
     /// Copy entry `id` to the top of history `dest`; if `dest` already holds
     /// the same content, that entry is moved to the top instead.
     pub fn copy_entry(&self, id: i64, dest: &History) -> Result<Stored> {
+        // Read under the write lock: see add. An entry deleted meanwhile is
+        // not found, instead of copied as nothing.
+        let tx = self.write_tx()?;
         let s = self.settings()?;
         let hash: Vec<u8> =
-            self.conn
-                .query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
-        let tx = self.write_tx()?;
+            tx.query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
         let seq = self.next_seq(dest.id)?;
         let existing: Option<i64> = tx
             .query_row(
@@ -1711,6 +1712,59 @@ mod tests {
             "entries share a position: {seqs:?}"
         );
         assert_eq!(writer.top(&h).unwrap(), Some(old.id));
+    }
+
+    /// A copy to another history waiting for the write lock while
+    /// ignore-trailing changes must compare the new hashes.
+    #[test]
+    fn copy_entry_follows_ignore_trailing_changed_while_it_waits() {
+        let (_dir, open) = shared_store();
+        let changer = open();
+        let src = changer.active_history().unwrap();
+        let dest = changer.create_history("dest").unwrap();
+        let padded = add_text(&changer, &src, "foo  ");
+        add_text(&changer, &dest, "foo");
+
+        let tx = changer.write_tx().unwrap();
+        let copier = {
+            let open = open.clone();
+            let dest = dest.clone();
+            std::thread::spawn(move || open().copy_entry(padded.id, &dest).unwrap())
+        };
+        let_it_wait();
+        set(&changer.conn, def("ignore-trailing").unwrap(), "on").unwrap();
+        changer.rehash_locked().unwrap();
+        tx.commit().unwrap();
+
+        assert!(
+            copier.join().unwrap().duplicate,
+            "\"foo  \" was copied again"
+        );
+        assert_eq!(changer.count(&dest).unwrap(), 1);
+    }
+
+    /// A copy of an entry deleted while it waits fails, instead of reporting
+    /// an entry it never made.
+    #[test]
+    fn copy_entry_of_an_entry_deleted_while_it_waits_fails() {
+        let (_dir, open) = shared_store();
+        let deleter = open();
+        let src = deleter.active_history().unwrap();
+        let dest = deleter.create_history("dest").unwrap();
+        let e = add_text(&deleter, &src, "gone");
+
+        let tx = deleter.write_tx().unwrap();
+        let copier = {
+            let open = open.clone();
+            let dest = dest.clone();
+            std::thread::spawn(move || open().copy_entry(e.id, &dest))
+        };
+        let_it_wait();
+        deleter.delete_where("id = ?1", [e.id]).unwrap();
+        tx.commit().unwrap();
+
+        assert!(copier.join().unwrap().is_err(), "copied a deleted entry");
+        assert_eq!(deleter.count(&dest).unwrap(), 0);
     }
 
     /// Cleanup in one process must not delete an image another process has

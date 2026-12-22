@@ -75,6 +75,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `saklasak select` while a copy was being stored could give the selected
   entry and the new copy the same position, so either could end up on
   top and in the clipboard. Moving an entry up now waits for the copy.
+- `saklasak backup-item` could store a duplicate when `ignore-trailing`
+  changed meanwhile, and an entry deleted meanwhile was reported as
+  copied, with the ID 0. It now reads the entry under the lock it copies
+  it with.
 
 ## [v0.5.2] - 2026-12-20
 
