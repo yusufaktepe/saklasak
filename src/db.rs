@@ -199,23 +199,33 @@ fn migrate(conn: &Connection) -> Result<()> {
     result
 }
 
+/// Free pages that start [`maybe_incremental_vacuum`]: 1 MiB.
+const VACUUM_THRESHOLD_PAGES: i64 = 256;
+/// Free pages [`maybe_incremental_vacuum`] reclaims at most in one pass:
+/// 8 MiB, tens of milliseconds.
+const VACUUM_PAGES_PER_PASS: i64 = 2048;
+
 /// Reclaim free pages once enough have accumulated, and shrink the WAL.
 ///
 /// The database uses `auto_vacuum = INCREMENTAL`, so this is cheap and never
 /// rewrites the whole file the way `VACUUM` does. The daemon runs it on its
-/// only thread, so it never waits for another connection: while one holds a
-/// lock it is skipped, and tried again after the next capture.
+/// only thread, so it never holds it for long: a pass reclaims at most
+/// [`VACUUM_PAGES_PER_PASS`] pages, leaving the rest of a large cleanup to
+/// the passes after the next captures, and it never waits for another
+/// connection: while one holds a lock it is skipped, and tried again after
+/// the next capture.
 pub fn maybe_incremental_vacuum(conn: &Connection) -> Result<()> {
-    const THRESHOLD_PAGES: i64 = 256;
     let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    if free < THRESHOLD_PAGES {
+    if free < VACUUM_THRESHOLD_PAGES {
         return Ok(());
     }
     conn.busy_timeout(Duration::ZERO)?;
     let result = (|| {
         // Each step frees one page and returns an empty row; a single step
         // (as `execute_batch` takes) would free just one.
-        let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut stmt = conn.prepare(&format!(
+            "PRAGMA incremental_vacuum({VACUUM_PAGES_PER_PASS})"
+        ))?;
         let mut rows = stmt.query([])?;
         while rows.next()?.is_some() {}
         // Without a busy handler, a checkpoint that would wait for readers
@@ -244,15 +254,21 @@ pub fn vacuum(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A table of ~1.6 MB deleted again: about 400 free pages.
-    fn free_some_pages(conn: &Connection) {
-        conn.execute_batch(
+    /// A table of `rows` blobs of 8000 bytes deleted again: about two free
+    /// pages each.
+    fn free_pages_of(conn: &Connection, rows: u32) {
+        conn.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS filler (data BLOB);
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
              INSERT INTO filler SELECT randomblob(8000) FROM n;
-             DELETE FROM filler;",
-        )
+             DELETE FROM filler;"
+        ))
         .unwrap();
+    }
+
+    /// About 400 free pages: more than the threshold, less than a pass.
+    fn free_some_pages(conn: &Connection) {
+        free_pages_of(conn, 200);
     }
 
     fn free_pages(conn: &Connection) -> i64 {
@@ -266,9 +282,27 @@ mod tests {
     fn incremental_vacuum_frees_every_free_page() {
         let conn = open_in_memory().unwrap();
         free_some_pages(&conn);
-        assert!(free_pages(&conn) >= 256, "{}", free_pages(&conn));
+        assert!(free_pages(&conn) >= VACUUM_THRESHOLD_PAGES);
         maybe_incremental_vacuum(&conn).unwrap();
         assert_eq!(free_pages(&conn), 0);
+    }
+
+    /// A large cleanup is reclaimed over several passes, none longer than
+    /// one of [`VACUUM_PAGES_PER_PASS`] pages.
+    #[test]
+    fn incremental_vacuum_reclaims_a_pass_at_a_time() {
+        let conn = open_in_memory().unwrap();
+        free_pages_of(&conn, 1500);
+        let mut free = free_pages(&conn);
+        assert!(
+            free > VACUUM_PAGES_PER_PASS + VACUUM_THRESHOLD_PAGES,
+            "{free}"
+        );
+        maybe_incremental_vacuum(&conn).unwrap();
+        assert_eq!(free_pages(&conn), free - VACUUM_PAGES_PER_PASS);
+        free -= VACUUM_PAGES_PER_PASS;
+        maybe_incremental_vacuum(&conn).unwrap();
+        assert_eq!(free_pages(&conn), (free - VACUUM_PAGES_PER_PASS).max(0));
     }
 
     /// Maintenance runs on the daemon's only thread: it must not wait for

@@ -168,11 +168,12 @@ Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself, and
   point at a different entry. Order comes from a separate sequence column;
   moving an entry to the top does not change its ID.
 - **Compaction.** The database uses incremental auto-vacuum: once enough
-  free pages accumulate, the daemon returns them after a copy without
-  rewriting the database. It never waits for another program using the
-  database; it tries again after the next copy instead. `saklasak compact`
-  runs a full `VACUUM`, removes image files that no entry references and
-  rebuilds text previews that earlier versions stored incomplete.
+  free pages accumulate, the daemon returns them after a copy, up to 8 MiB
+  at a time, without rewriting the database. It never waits for another
+  program using the database; it tries again after the next copy instead.
+  `saklasak compact` runs a full `VACUUM`, removes image files that no
+  entry references and rebuilds text previews that earlier versions
+  stored incomplete.
 - **Rich formats.** When it takes ownership, saklasak offers the text or the
   image it stored. Extra formats such as `text/html` from a browser are not
   kept.

@@ -11,8 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or more pages were free, each capture reclaimed only one of them and
   then waited for any other program reading or writing the database (a
   backup tool, a database browser, `saklasak compact`). Maintenance now
-  reclaims every free page at once and never waits for another program:
-  if the database is busy it is retried after the next copy.
+  never waits for another program: if the database is busy it is retried
+  after the next copy. It reclaims up to 8 MiB per copy, so even a large
+  cleanup never holds the daemon for long: the rest follows with the next
+  copies, or at once with `saklasak compact`.
 - The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
   Building with Rust 1.88, as advertised before, failed.
 - `saklasak search` held the full text of every entry in memory at once,
