@@ -37,6 +37,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   more than 5 seconds, such as a long `saklasak compact`. It now starts
   at once, and leaves the cleanup of unused images it does at startup for
   the next time.
+- `saklasak merge` loaded and joined every entry before checking
+  `max-entry-size`, so a merge it then refused could use twice the
+  entries' total size in memory. It now checks the merged size, and
+  refuses image entries, before loading any content, and builds the
+  result one entry at a time.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was

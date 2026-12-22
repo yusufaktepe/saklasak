@@ -18,7 +18,7 @@ fn children_peak_mib() -> i64 {
 }
 
 #[test]
-fn search_and_compact_hold_one_large_text_at_a_time() {
+fn commands_over_large_entries_hold_one_at_a_time() {
     let env = Env::new();
     let mut text = "x".repeat(2 << 20);
     for i in 0..24 {
@@ -49,4 +49,14 @@ fn search_and_compact_hold_one_large_text_at_a_time() {
     assert!(peak < before.max(8) + 16, "compact peaked at {peak} MiB");
     assert_eq!(env.ok(&["search", "needle7"]).lines().count(), 1);
     assert!(env.ok(&["history"]).contains("a xxx"));
+
+    // A merge over max-entry-size is refused before loading the entries.
+    env.ok(&["max-entry-size", "1M"]);
+    let all: Vec<String> = (0..24).map(|i| format!("@{i}")).collect();
+    let mut args = vec!["merge"];
+    args.extend(all.iter().map(String::as_str));
+    let before = children_peak_mib();
+    assert!(env.fail(&args).contains("larger than max-entry-size"));
+    let peak = children_peak_mib();
+    assert!(peak < before.max(8) + 16, "merge peaked at {peak} MiB");
 }

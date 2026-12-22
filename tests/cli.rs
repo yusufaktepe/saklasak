@@ -313,6 +313,21 @@ fn merge_joins_text_and_selects_it() {
 }
 
 #[test]
+fn merge_counts_separators_toward_max_entry_size() {
+    let env = Env::new();
+    env.add("abcd");
+    env.add("efgh");
+    env.ok(&["max-entry-size", "10"]);
+    env.ok(&["merge", "--sep", "--", "1", "2"]);
+    assert_eq!(env.ok(&["get", "@0"]), "abcd--efgh");
+    assert!(
+        env.fail(&["merge", "--sep", "---", "1", "2"])
+            .contains("larger than max-entry-size")
+    );
+    assert_eq!(env.ok(&["history-size"]), "3\n");
+}
+
+#[test]
 fn favourites_and_delete() {
     let env = Env::new();
     for t in ["a", "b", "c", "d"] {

@@ -380,15 +380,37 @@ impl Ctx {
         let args = Args::parse(p, &[], &["--sep"])?;
         args.expect(2, usize::MAX, "merge [--sep STR] ID ID...")?;
         let h = self.active()?;
-        let mut parts = Vec::new();
+        let sep = args.option("--sep").unwrap_or("\n");
+        let image = |arg: &OsString| anyhow!("cannot merge image entry {}", arg.to_string_lossy());
+        // Check the kinds and the merged size before loading any content, so
+        // a merge that is refused never loads it all.
+        let mut ids = Vec::new();
+        let mut size = (sep.len() * (args.positional.len() - 1)) as u64;
         for arg in &args.positional {
-            match self.store.content(self.resolve(&h, arg)?)? {
-                Clip::Text(t) => parts.push(t),
-                Clip::Image { .. } => bail!("cannot merge image entry {}", arg.to_string_lossy()),
+            let e = self.store.entry(self.resolve(&h, arg)?)?;
+            if e.kind == Kind::Image {
+                return Err(image(arg));
+            }
+            size = size.saturating_add(e.size);
+            ids.push(e.id);
+        }
+        if self.max_size()?.is_some_and(|max| size > max) {
+            return Err(Rejected::TooLarge.into());
+        }
+        // Build the result one entry at a time. store_new checks it again,
+        // in case an entry changed meanwhile.
+        let mut text = String::new();
+        let _ = text.try_reserve(usize::try_from(size).unwrap_or(usize::MAX));
+        for (i, (id, arg)) in ids.iter().zip(&args.positional).enumerate() {
+            if i > 0 {
+                text.push_str(sep);
+            }
+            match self.store.content(*id)? {
+                Clip::Text(t) => text.push_str(&t),
+                Clip::Image { .. } => return Err(image(arg)),
             }
         }
-        let sep = args.option("--sep").unwrap_or("\n");
-        self.store_new(Clip::Text(parts.join(sep)))
+        self.store_new(Clip::Text(text))
     }
 
     fn favourite(&self, p: &mut lexopt::Parser, on: bool) -> Result<()> {
