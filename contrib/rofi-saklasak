@@ -662,24 +662,35 @@ menu_history() {
 }
 
 menu_histories() {
-	local names=() active=0 i output code index name
+	local names=() labels=() current active=0 i output code index name
 
-	# The active history is listed as "NAME *".
-	mapfile -t names < <(saklasak list-histories)
+	# Exact names, and the rows shown: the active history is marked " *".
+	# The mark is not part of the name, which may itself end in " *", so
+	# a picked row is looked up by its index.
+	mapfile -t names < <(saklasak list-histories --raw)
+	current=$(saklasak get-history)
+	labels=("${names[@]}")
 	for i in "${!names[@]}"; do
-		[[ ${names[i]} == *' *' ]] && active=$i
+		if [[ ${names[i]} == "$current" ]]; then
+			active=$i
+			labels[i]+=' *'
+		fi
 	done
 
 	key_args "${Histories_Actions[@]}"
 	message_args
 
-	output=$(print_rows "${names[@]}" |
+	output=$(print_rows "${labels[@]}" |
 		rofi_menu -p "${Prompt_Prefix}Histories" -format 'i:s' \
 			-selected-row "${Histories_Row:-$active}" "${Key_Args[@]}" "${Message_Args[@]}")
 	code=$?
 	index=${output%%:*}
-	name=${output#*:}
-	name=${name% \*}
+	# A typed name that matches no row comes as index -1; Escape as nothing.
+	if [[ $output ]] && (( index >= 0 )); then
+		name=${names[index]}
+	else
+		name=${output#*:}
+	fi
 	Histories_Row=
 
 	State=history

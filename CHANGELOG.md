@@ -24,6 +24,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   characters, and an edit that only added or removed final newlines was
   ignored. The final newline an editor adds on saving is still dropped
   when the entry had none, so saving without a change changes nothing.
+- The histories menus of `rofi-saklasak` and `fzf-saklasak` could act on
+  the wrong history when a name ended in " *", the mark of the active
+  history: with `work` and `work *`, deleting, renaming or switching to
+  `work *` acted on `work` instead, and a new history typed as `new *`
+  in `rofi-saklasak` was created as `new`. `fzf-saklasak` also deleted
+  or renamed `work` when the history picked was `work` followed by
+  spaces. The menus now act on exact names.
 - The frontends no longer leave temporary files holding entry text in
   the runtime directory when they are ended meanwhile (logout, `kill`):
   `rofi-saklasak` during a diff, or an edit while capture was already

@@ -387,18 +387,35 @@ clear_history() {
 # one. The delete and edit keys delete or rename the highlighted history
 # and stay; the histories key goes back, as Escape does.
 pick_history() {
-	local me out name after
+	local me out line name after
 	printf -v me '%q' "$0"
-	after="reload(saklasak list-histories)+transform-header($me _picker_header)"
-	out=$(saklasak list-histories |
+	after="reload($me _history_rows)+transform-header($me _picker_header)"
+	out=$(history_rows |
 		fzf "${Fzf_Reset[@]}" --no-preview --print-query --prompt 'History ❯ ' --header "$(picker_header)" \
+			--delimiter '\t' --with-nth 2 \
 			--bind "${Keys[add]}:print-query" --bind "${Keys[histories]}:abort" \
-			--bind "${Keys[delete]}:execute($me _delete_history {})+$after" \
-			--bind "${Keys[edit]}:execute($me _rename_history {})+$after" \
+			--bind "${Keys[delete]}:execute($me _delete_history {s1})+$after" \
+			--bind "${Keys[edit]}:execute($me _rename_history {s1})+$after" \
 			--height 40% --reverse)
-	name=$(tail -n1 <<< "$out")
-	name=${name% \*}
+	# The last line is the picked row, or the typed name.
+	line=$(tail -n1 <<< "$out")
+	name=${line%%$'\t'*}
 	[[ $name ]] && try_saklasak switch-history -- "$name"
+}
+
+# The histories for the picker: each one's exact name, a tab, and the name
+# as shown, the active one marked " *". The mark is not part of the name,
+# which may itself end in " *"; names cannot contain a tab.
+history_rows() {
+	local active name
+	active=$(saklasak get-history)
+	while IFS= read -r name; do
+		if [[ $name == "$active" ]]; then
+			printf '%s\t%s *\n' "$name" "$name"
+		else
+			printf '%s\t%s\n' "$name" "$name"
+		fi
+	done < <(saklasak list-histories --raw)
 }
 
 # The history picker's header: the last message, or its keys.
@@ -408,10 +425,10 @@ picker_header() {
 		"${Keys[delete]}" "${Keys[edit]}" "${Keys[histories]}" "${Keys[add]}"
 }
 
-# Delete history $1 (as listed: the active one ends in " *"). saklasak
-# refuses one with favourites unless forced: ask first.
+# Delete history $1, named exactly. saklasak refuses one with favourites
+# unless forced: ask first.
 delete_history() {
-	local name=${1% \*} error
+	local name=$1 error
 	[[ $name ]] || return
 	if [[ $name == default || $name == archive ]]; then
 		say "'$name' cannot be deleted"
@@ -425,9 +442,9 @@ delete_history() {
 	fi
 }
 
-# Rename history $1 (as listed), asking for the new name.
+# Rename history $1, named exactly, asking for the new name.
 rename_history() {
-	local old=${1% \*} new
+	local old=$1 new
 	[[ $old ]] || return
 	read -erp "Rename '$old' to: " -i "$old" new < /dev/tty || return
 	[[ $new && $new != "$old" ]] || return
@@ -511,6 +528,7 @@ internal() {
 		_delete_history)  delete_history "$@" ;;
 		_rename_history)  rename_history "$@" ;;
 		_picker_header)   picker_header ;;
+		_history_rows)    history_rows ;;
 		_go)              go_to_history "$@" ;;
 		_toggle)          toggle_capture ;;
 		_clear)           clear_history ;;
