@@ -729,14 +729,16 @@ impl Store {
             _ => -1,
         };
         let sql = format!(
-            // The window subquery must not touch `text`: SQLite copies every
-            // column it references into a temporary table, which would read
-            // each large text in full. The text is looked up afterwards.
+            // Neither the window subquery nor the result may hold a full
+            // text: SQLite copies the subquery's columns into a temporary
+            // table, and sorts the result rows for ORDER BY, so either would
+            // hold every text in memory at once. A full text is looked up by
+            // ID afterwards, one at a time.
             "SELECT {cols}, w.pos,
                     -- Prefixes are taken from the text as bytes, 4 per character,
                     -- and cut to characters by text_prefix(): SQLite's string
                     -- functions stop at the first NUL character.
-                    CASE WHEN ?2 < 0 THEN e.text
+                    CASE WHEN ?2 < 0 THEN NULL
                          -- No preview: written by an older daemon still running.
                          WHEN ?2 <= {PREVIEW_CHARS}
                               THEN coalesce(e.preview, substr(CAST(e.text AS BLOB), 1, ?2 * 4))
@@ -756,6 +758,9 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let searching = q.contains.is_some();
+        let mut full_text = (chars < 0)
+            .then(|| self.conn.prepare("SELECT text FROM entries WHERE id = ?1"))
+            .transpose()?;
         let rows = stmt.query_map(
             params![h.id, chars, q.favourites, searching, q.images],
             |r| {
@@ -774,6 +779,11 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let mut e = row?;
+            if let Some(stmt) = &mut full_text
+                && e.kind == Kind::Text
+            {
+                e.text = stmt.query_row([e.id], |r| r.get(0))?;
+            }
             if let Some(needle) = &needle {
                 let text = e.text.as_deref().unwrap_or("");
                 let hit = if q.ignore_case {
