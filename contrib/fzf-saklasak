@@ -547,7 +547,10 @@ main() {
 	local self=$0 me refresh binds=()
 	State=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/fzf-saklasak.XXXXXX") || exit
 	export FZF_SAKLASAK_STATE=$State
+	# Removed however the script ends: bash runs no EXIT trap on a signal it
+	# does not trap (logout, kill), so these exit through it.
 	trap 'rm -rf -- "$State"' EXIT
+	trap 'exit 1' HUP INT TERM
 	start_daemon
 	is_capturing || : > "$State/paused"
 

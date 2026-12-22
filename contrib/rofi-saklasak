@@ -88,7 +88,7 @@ terminal_launcher() {
 in_terminal() {
 	local launcher pid_file pid status tries=0
 	mapfile -d '' -t launcher < <(terminal_launcher)
-	pid_file=$(mktemp "$Tmp/$Script.XXXXXX") || return
+	pid_file=$(mktemp "$Work/pid.XXXXXX") || return
 	# shellcheck disable=SC2016 # expanded by the inner shell
 	"${launcher[@]}" sh -c 'printf "%s\n" "$$" > "$0" && exec "$@"' "$pid_file" "$@"
 	status=$?
@@ -213,7 +213,7 @@ is_image() {
 # $2, if given, goes into the file name.
 entry_to_temp_file() {
 	local file
-	file=$(mktemp "$Tmp/$Script.${2}XXXXXX") || return
+	file=$(mktemp "$Work/${2}XXXXXX") || return
 	saklasak get "$1" > "$file"
 	printf '%s' "$file"
 }
@@ -335,7 +335,7 @@ ends_in_newline() {
 
 # Edit a text entry in Editor; show an image in Viewer.
 edit_entry() {
-	local id=$1 file orig paused
+	local id=$1 file orig
 
 	if is_image "$id"; then
 		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
@@ -346,22 +346,18 @@ edit_entry() {
 	# The text is kept in files, compared and stored as they are: a shell
 	# variable would drop NUL characters and trailing newlines.
 	file=$(entry_to_temp_file "$id") || return
-	orig=$(mktemp "$Tmp/$Script.XXXXXX") || { rm -f -- "$file"; return; }
+	orig=$(mktemp "$Work/orig.XXXXXX") || return
 	cp -- "$file" "$orig"
 
-	# Do not capture what is copied in the editor. If the script is ended
-	# meanwhile (logout, kill), still resume capture and remove the files; bash
-	# runs no EXIT trap on a signal it does not trap, so these exit through it.
+	# Do not capture what is copied in the editor; cleanup resumes it if the
+	# script is ended meanwhile.
 	if is_capturing && saklasak pause; then
-		paused=1
-		# shellcheck disable=SC2064 # the paths are expanded now, on purpose
-		trap "saklasak resume; rm -f -- $(printf '%q ' "$file" "$orig")" EXIT
-		trap 'exit 1' HUP INT TERM
+		Resume_Capture=1
 	fi
 	run_editor "${Editor[@]}" "$file"
-	if [[ $paused ]]; then
-		trap - EXIT HUP INT TERM
+	if [[ $Resume_Capture ]]; then
 		saklasak resume
+		Resume_Capture=
 	fi
 
 	# Editors end the files they save with a newline: drop it if the entry
@@ -775,6 +771,19 @@ case $1 in
 	*)
 		exec saklasak "$@" ;;
 esac
+
+# Temporary files (entries being edited or diffed) go in a directory of
+# this run, removed however the script ends, with capture resumed if an edit
+# paused it. Bash runs no EXIT trap on a signal it does not trap, so these
+# exit through it.
+Work=$(mktemp -d "$Tmp/$Script.XXXXXX") || exit
+Resume_Capture=
+cleanup() {
+	[[ $Resume_Capture ]] && saklasak resume
+	rm -rf -- "${Work:?}"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 start_daemon
 while [[ $State != quit ]]; do

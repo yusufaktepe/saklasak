@@ -50,6 +50,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   characters, and an edit that only added or removed final newlines was
   ignored. The final newline an editor adds on saving is still dropped
   when the entry had none, so saving without a change changes nothing.
+- The frontends no longer leave temporary files holding entry text in
+  the runtime directory when they are ended meanwhile (logout, `kill`):
+  `rofi-saklasak` during a diff, or an edit while capture was already
+  paused, and `fzf-saklasak` on logout.
 - Changing `ignore-trailing` while a copy was being stored could leave
   that entry, or the copies around the change, with duplicate checks for
   the old value, so later copies of the same text were stored again.
