@@ -49,3 +49,25 @@ fn a_second_daemon_is_refused() {
     assert!(stderr.contains("already running"), "{stderr}");
     assert!(env.ok(&["status"]).contains("daemon: running (x11)"));
 }
+
+/// The daemon starts at once while another program holds the database,
+/// leaving the cleanup it does at startup for the next time.
+#[test]
+fn the_daemon_starts_while_the_database_is_locked() {
+    use common::display::Display;
+    let Some(x) = display() else { return };
+    let env = common::Env::with_vars(x.vars());
+    env.add("first");
+    let db = rusqlite::Connection::open(env.dir.path().join("data/saklasak.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    let daemon = env.daemon();
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "started after {took:?}"
+    );
+    assert!(env.ok(&["status"]).contains("daemon: running (x11)"));
+    assert!(daemon.log().contains("skipped cleaning up unused images"));
+    db.execute_batch("COMMIT").unwrap();
+}

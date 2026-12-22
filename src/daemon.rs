@@ -32,6 +32,9 @@ macro_rules! verbose {
     };
 }
 
+/// How long the cleanup at startup waits for another program's lock.
+const STARTUP_CLEANUP_WAIT: Duration = Duration::from_millis(250);
+
 /// Run the daemon in the foreground until it is told to quit.
 pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     VERBOSE.store(verbose, Ordering::Relaxed);
@@ -40,9 +43,18 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     let signals = signal_fd()?;
     refuse_if_running(&paths.socket)?;
     let store = Store::open(paths)?;
-    let (files, rows) = store.cleanup_orphans()?;
-    if files + rows > 0 {
-        verbose!("removed {files} unused image file(s) and {rows} broken entry(s)");
+    // Housekeeping that can wait for the next start: another program
+    // holding the database, such as a long `saklasak compact`, must not keep
+    // the daemon from starting, nor delay it by more than a brief write.
+    store.conn.busy_timeout(STARTUP_CLEANUP_WAIT)?;
+    let cleanup = store.cleanup_orphans();
+    store.conn.busy_timeout(crate::db::BUSY_TIMEOUT)?;
+    match cleanup {
+        Ok((0, 0)) => {}
+        Ok((files, rows)) => {
+            verbose!("removed {files} unused image file(s) and {rows} broken entry(s)")
+        }
+        Err(e) => eprintln!("saklasak: skipped cleaning up unused images: {e:#}"),
     }
     crate::db::maybe_incremental_vacuum(&store.conn)?;
     let backend = clipboard::connect()?;

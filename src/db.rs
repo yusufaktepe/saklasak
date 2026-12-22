@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, ErrorCode};
 
 /// How long a connection waits for another one's lock before failing.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Characters of each text entry stored in `entries.preview`, so listings
 /// never read the full text. Must match the literal in migration v2.

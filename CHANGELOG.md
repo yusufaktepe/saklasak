@@ -33,6 +33,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and text containing a NUL character was shown only up to it. Previews
   of entries stored with a NUL character before this release are
   repaired by `saklasak compact`.
+- The daemon failed to start when another program held the database for
+  more than 5 seconds, such as a long `saklasak compact`. It now starts
+  at once, and leaves the cleanup of unused images it does at startup for
+  the next time.
 
 ## [v0.5.2] - 2026-12-20
 
