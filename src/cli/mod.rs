@@ -558,12 +558,14 @@ impl Ctx {
         args.expect(0, 1, &format!("{} [VALUE]", def.name))?;
         match args.text(0)? {
             None => outln!("{}", settings::display(&self.store.conn, def)?)?,
+            // Hashes follow ignore-trailing: both change together.
+            Some(value) if def.name == "ignore-trailing" => {
+                self.store.set_ignore_trailing(&value)?
+            }
             Some(value) => {
                 settings::set(&self.store.conn, def, &value)?;
-                match def.name {
-                    "ignore-trailing" => self.store.rehash_text()?,
-                    "history-limit" => self.store.enforce_limit()?,
-                    _ => {}
+                if def.name == "history-limit" {
+                    self.store.enforce_limit()?;
                 }
             }
         }

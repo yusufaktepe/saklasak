@@ -459,9 +459,12 @@ impl Store {
     /// history reflects exactly what was copied last. Ordinary entries beyond
     /// `history-limit` are pruned.
     pub fn add(&self, h: &History, clip: &Clip) -> Result<Stored> {
+        let tx = self.write_tx()?;
+        // Read under the write lock, as rehash_text does: settings read
+        // before it could change while waiting for it, and the hash would
+        // follow the old ignore-trailing value.
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
-        let tx = self.write_tx()?;
         let seq = self.next_seq(h.id)?;
         let existing: Option<i64> = tx
             .query_row(
@@ -848,9 +851,10 @@ impl Store {
     /// entry is deleted (passing on its favourite mark) and the match is moved
     /// to the top instead.
     pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<Stored> {
+        let tx = self.write_tx()?;
+        // Read under the write lock: see add.
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
-        let tx = self.write_tx()?;
         let other: Option<i64> = tx
             .query_row(
                 "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2 AND id != ?3
@@ -981,31 +985,50 @@ impl Store {
         Ok(())
     }
 
-    /// Recompute text hashes after `ignore-trailing` changes, so duplicate
-    /// checks follow the new setting.
+    /// Set `ignore-trailing` to `value` and recompute text hashes for it, in
+    /// one transaction: nobody sees the new value with the old hashes, and
+    /// an interrupted change leaves neither.
+    pub fn set_ignore_trailing(&self, value: &str) -> Result<()> {
+        let tx = self.write_tx()?;
+        settings::set(&self.conn, settings::def("ignore-trailing").unwrap(), value)?;
+        self.rehash_locked()?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Recompute text hashes for the current `ignore-trailing` value, so
+    /// duplicate checks follow it.
     pub fn rehash_text(&self) -> Result<()> {
         let tx = self.write_tx()?;
+        self.rehash_locked()?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Store::rehash_text`], for a caller holding the write lock.
+    fn rehash_locked(&self) -> Result<()> {
         // Read under the write lock, so a concurrent change of the setting
         // cannot leave hashes computed for the old value.
         let s = self.settings()?;
-        tx.execute(
+        self.conn.execute(
             "DELETE FROM meta WHERE key = ?1",
             [settings::REHASH_PENDING],
         )?;
-        {
-            let mut read = tx.prepare("SELECT id, text FROM entries WHERE kind = 0")?;
-            let mut write = tx.prepare("UPDATE entries SET hash = ?1 WHERE id = ?2")?;
-            let mut rows = read.query([])?;
-            while let Some(r) = rows.next()? {
-                let id: i64 = r.get(0)?;
-                let text: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-                write.execute(params![
-                    content_hash(&Clip::Text(text), s.ignore_trailing),
-                    id
-                ])?;
-            }
+        let mut read = self
+            .conn
+            .prepare("SELECT id, text FROM entries WHERE kind = 0")?;
+        let mut write = self
+            .conn
+            .prepare("UPDATE entries SET hash = ?1 WHERE id = ?2")?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let text: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+            write.execute(params![
+                content_hash(&Clip::Text(text), s.ignore_trailing),
+                id
+            ])?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -1216,8 +1239,7 @@ mod tests {
         let b = add_text(&s, &h, "foo\n");
         assert_ne!(a.id, b.id);
         // Turning it back on rehashes, after which "foo  " matches the newest.
-        set(&s.conn, def("ignore-trailing").unwrap(), "on").unwrap();
-        s.rehash_text().unwrap();
+        s.set_ignore_trailing("on").unwrap();
         assert_eq!(add_text(&s, &h, "foo  ").id, b.id);
         assert_eq!(s.content(b.id).unwrap(), Clip::Text("foo".into()));
     }
@@ -1568,6 +1590,38 @@ mod tests {
         assert_eq!(s.cleanup_orphans().unwrap(), (1, 1));
         assert!(s.entry(img.id).is_err());
         assert!(!tmp.exists(), "stale temporary file kept");
+    }
+
+    /// An add waiting for the write lock while ignore-trailing changes must
+    /// hash for the new value, or it would not find its copies again.
+    #[test]
+    fn add_follows_ignore_trailing_changed_while_it_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, images) = (dir.path().join("saklasak.db"), dir.path().join("images"));
+        std::fs::create_dir(&images).unwrap();
+        let open = move || Store {
+            conn: crate::db::open(&db).unwrap(),
+            images: ImageStore::new(&images),
+        };
+        let changer = open();
+        let h = changer.active_history().unwrap();
+        add_text(&changer, &h, "foo");
+
+        // The change holds the write lock while the copy waits for it.
+        let tx = changer.write_tx().unwrap();
+        let adder = {
+            let open = open.clone();
+            let h = h.clone();
+            std::thread::spawn(move || open().add(&h, &Clip::Text("foo  ".into())).unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        set(&changer.conn, def("ignore-trailing").unwrap(), "on").unwrap();
+        changer.rehash_locked().unwrap();
+        tx.commit().unwrap();
+
+        let stored = adder.join().unwrap();
+        assert!(stored.duplicate, "\"foo  \" was stored as a new entry");
+        assert_eq!(changer.count(&h).unwrap(), 1);
     }
 
     /// Cleanup in one process must not delete an image another process has

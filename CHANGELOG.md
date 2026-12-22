@@ -42,6 +42,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   characters, and an edit that only added or removed final newlines was
   ignored. The final newline an editor adds on saving is still dropped
   when the entry had none, so saving without a change changes nothing.
+- Changing `ignore-trailing` while a copy was being stored could leave
+  that entry, or the copies around the change, with duplicate checks for
+  the old value, so later copies of the same text were stored again.
+  The setting and the recomputed checks now change together, and each
+  copy reads the setting as it is stored.
 
 ## [v0.5.2] - 2026-12-20
 
