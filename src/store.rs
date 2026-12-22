@@ -724,11 +724,13 @@ impl Store {
                 if !hit {
                     continue;
                 }
-                // Keep only what the preview needs.
+                // Keep only what the preview needs, and free the rest:
+                // truncating alone keeps the full text's allocation.
                 if let (Some(t), Some(n)) = (e.text.as_mut(), q.preview_chars)
                     && let Some((cut, _)) = t.char_indices().nth(n as usize + 1)
                 {
                     t.truncate(cut);
+                    t.shrink_to_fit();
                 }
             }
             out.push(e);
@@ -1268,6 +1270,30 @@ mod tests {
             ..Default::default()
         };
         assert!(s.list(&h, &q).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_results_keep_only_the_preview() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        for i in 0..3 {
+            add_text(&s, &h, &format!("{}needle{i}", "x".repeat(1 << 20)));
+        }
+        for ignore_case in [false, true] {
+            let q = ListQuery {
+                contains: Some("needle".into()),
+                ignore_case,
+                preview_chars: Some(100),
+                ..Default::default()
+            };
+            let rows = s.list(&h, &q).unwrap();
+            assert_eq!(rows.len(), 3);
+            for e in rows {
+                let t = e.text.unwrap();
+                assert_eq!(t, "x".repeat(101));
+                assert!(t.capacity() < 1024, "kept {} bytes", t.capacity());
+            }
+        }
     }
 
     #[test]

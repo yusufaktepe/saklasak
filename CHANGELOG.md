@@ -15,6 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   if the database is busy it is retried after the next copy.
 - The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
   Building with Rust 1.88, as advertised before, failed.
+- `saklasak search` held the full text of every match in memory until it
+  finished printing, though it shows only a preview: a search matching
+  many large entries could use hundreds of megabytes.
 
 ## [v0.5.2] - 2026-12-20
 
