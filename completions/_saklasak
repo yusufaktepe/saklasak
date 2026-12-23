@@ -19,10 +19,12 @@ _saklasak_entries() {
   _describe -V -t entries 'entry' entries
 }
 
+# Names may hold colons, which _describe would take for a description, so
+# they go to compadd whole; no output gives no candidates.
 _saklasak_histories() {
-  local -a histories
-  histories=("${(@f)$(_call_program histories saklasak list-histories --raw 2>/dev/null)}")
-  _describe -t histories 'history' histories
+  local -a histories expl
+  histories=(${(f)"$(_call_program histories saklasak list-histories --raw 2>/dev/null)"})
+  _wanted histories expl 'history' compadd -a histories
 }
 
 _saklasak() {

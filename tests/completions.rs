@@ -148,6 +148,27 @@ fn fish_completes_entries() {
     }
 }
 
+/// History names complete whole, colons and spaces included: zsh's
+/// `_describe` would take what follows a colon for a description.
+#[test]
+fn history_names_complete_whole() {
+    let env = Env::new();
+    for name in ["project", "project:2026", "two words"] {
+        env.ok(&["switch-history", name]);
+    }
+    let all = ["default", "project", "project:2026", "two words"];
+    if have_tools(&["zsh"]) {
+        assert_eq!(zsh_matches(&env, "saklasak delete-history "), all);
+        assert_eq!(
+            zsh_matches(&env, "saklasak delete-history project:"),
+            ["project:2026"]
+        );
+    }
+    if have_tools(&["fish"]) {
+        assert_eq!(fish_matches(&env, "saklasak delete-history "), all);
+    }
+}
+
 #[test]
 fn fish_descriptions_leave_out_the_alignment() {
     if !have_tools(&["fish"]) {
