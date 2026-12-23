@@ -697,6 +697,40 @@ fn daemon_refuses_a_socket_directory_others_can_write() {
 }
 
 #[test]
+fn daemon_keeps_a_file_at_the_socket_path() {
+    let env = Env::new();
+    let file = env.dir.path().join("notes.txt");
+    std::fs::write(&file, "keep me").unwrap();
+    let out = env
+        .command(common::BIN)
+        .args(["daemon"])
+        .env("SAKLASAK_SOCKET", &file)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("exists and is not a socket"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+}
+
+#[test]
+fn daemon_keeps_another_kind_of_socket_at_its_path() {
+    let env = Env::new();
+    let path = env.dir.path().join("datagram.sock");
+    let _datagram = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+    let out = env
+        .command(common::BIN)
+        .args(["daemon"])
+        .env("SAKLASAK_SOCKET", &path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot use"), "{stderr}");
+    assert!(path.exists());
+}
+
+#[test]
 fn previews_show_every_cut_and_nul() {
     let env = Env::new();
     let preview = |args: &[&str]| -> String {

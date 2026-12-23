@@ -19,6 +19,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the next copy. It reclaims up to 8 MiB per copy, so even a large
   cleanup never holds the daemon for long: the rest follows with the next
   copies, or at once with `saklasak compact`.
+- `saklasak daemon` could remove a file or socket that was not its own.
+  On starting, it removed whatever was at its socket path when nothing
+  answered there, taking it for a socket left by a daemon that had
+  crashed: a file named by mistake in `SAKLASAK_SOCKET`, or another
+  program's socket. It now refuses to start instead. On exiting, it
+  removed whatever had taken its path since: after its socket was deleted
+  and a second daemon started, the first one exiting left the second
+  running with no way to reach or stop it.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was

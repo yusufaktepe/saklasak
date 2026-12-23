@@ -63,6 +63,7 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     // display server is still starting; with no socket yet it learns at once
     // that no daemon runs.
     let listener = bind(&paths.socket)?;
+    let socket_id = file_id(&paths.socket);
     eprintln!("saklasak: watching the clipboard ({})", backend.name());
     let result = Daemon {
         store,
@@ -71,7 +72,7 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
         quit: false,
     }
     .run(signals);
-    let _ = std::fs::remove_file(&paths.socket);
+    remove_socket(&paths.socket, socket_id);
     result
 }
 
@@ -266,10 +267,7 @@ fn refuse_if_running(path: &Path) -> Result<()> {
             .create(dir)?;
         check_socket_dir(dir)?;
     }
-    if UnixStream::connect(path).is_ok() {
-        bail!("another saklasak daemon is already running");
-    }
-    Ok(())
+    check_socket_free(path)
 }
 
 /// Bind the IPC socket, refusing to start if another daemon answers on it:
@@ -278,10 +276,7 @@ fn bind(path: &Path) -> Result<UnixListener> {
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
         Err(e) if e.kind() == ErrorKind::AddrInUse => {
-            if UnixStream::connect(path).is_ok() {
-                bail!("another saklasak daemon is already running");
-            }
-            // A stale socket left by a daemon that crashed.
+            check_socket_free(path)?;
             std::fs::remove_file(path)?;
             UnixListener::bind(path)?
         }
@@ -289,6 +284,49 @@ fn bind(path: &Path) -> Result<UnixListener> {
     };
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Refuse to start unless the socket path is free or holds a stale socket,
+/// one left by a daemon that crashed, which is then removed. Such a socket
+/// refuses connections; anything else at the path is not ours to remove:
+/// a daemon answering, another program's socket of another kind, or a file
+/// named by mistake in `SAKLASAK_SOCKET`.
+fn check_socket_free(path: &Path) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match UnixStream::connect(path) {
+        Ok(_) => bail!("another saklasak daemon is already running"),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
+        Err(e) => return Err(e).with_context(|| format!("cannot use {}", path.display())),
+    }
+    // A file refuses connections too.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_socket() => {
+            bail!("{} exists and is not a socket", path.display())
+        }
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot check {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What tells a file apart from any other on the system, to know later
+/// whether a path still holds the socket we bound. Its number cannot go to
+/// another file while the listening socket is open, even if the path is
+/// removed: the socket keeps it.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Remove our socket on exit, unless its path has been taken since, such
+/// as by another daemon started after ours lost its socket: that daemon
+/// would keep running with no way to reach it.
+fn remove_socket(path: &Path, id: Option<(u64, u64)>) {
+    if id.is_some() && file_id(path) == id {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Refuse a socket directory where another user could replace the socket,
@@ -334,5 +372,71 @@ fn signal_fd() -> Result<OwnedFd> {
             return Err(std::io::Error::last_os_error()).context("signalfd");
         }
         Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_removes_a_stale_socket_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // A socket nobody listens on any more is replaced.
+        let path = dir.path().join("stale.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        let listener = bind(&path).unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(listener);
+
+        // A file, or a link to one, is kept.
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "keep me").unwrap();
+        let link = dir.path().join("link.sock");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for path in [&file, &link] {
+            let err = bind(path).unwrap_err().to_string();
+            assert!(err.contains("is not a socket"), "{err}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        assert!(link.is_symlink());
+
+        // So is another program's socket of another kind, which a stream
+        // cannot connect to.
+        let other = dir.path().join("datagram.sock");
+        let datagram = std::os::unix::net::UnixDatagram::bind(&other).unwrap();
+        let err = format!("{:#}", bind(&other).unwrap_err());
+        assert!(err.contains("cannot use"), "{err}");
+        std::os::unix::net::UnixDatagram::unbound()
+            .unwrap()
+            .send_to(b"still here", &other)
+            .unwrap();
+        let mut buf = [0; 16];
+        assert_eq!(datagram.recv(&mut buf).unwrap(), 10);
+    }
+
+    #[test]
+    fn exit_removes_only_our_own_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saklasak.sock");
+        let _listener = bind(&path).unwrap();
+        let id = file_id(&path);
+
+        // Our socket's path taken by a file, or by another daemon's socket.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "keep me").unwrap();
+        remove_socket(&path, id);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
+        std::fs::remove_file(&path).unwrap();
+        let _other = UnixListener::bind(&path).unwrap();
+        remove_socket(&path, id);
+        assert!(UnixStream::connect(&path).is_ok());
+
+        // Our own is removed.
+        let path = dir.path().join("own.sock");
+        let _listener = bind(&path).unwrap();
+        remove_socket(&path, file_id(&path));
+        assert!(!path.exists());
     }
 }
