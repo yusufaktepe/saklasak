@@ -250,7 +250,15 @@ impl Daemon {
                 let primary = self.store.settings()?.set_primary;
                 self.publish_newest(primary)?
             }
-            Request::Clear => self.backend.clear()?,
+            // Sent when a command left the active history empty, as read
+            // before sending: content stored since, and published by its own
+            // request, must not be cleared by this one arriving late.
+            Request::Clear => {
+                let h = self.store.active_history()?;
+                if self.store.top(&h)?.is_none() {
+                    self.backend.clear()?;
+                }
+            }
             Request::Ping => return Ok(self.backend.name().to_string()),
             Request::Quit => self.quit = true,
         }

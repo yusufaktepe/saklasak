@@ -23,6 +23,7 @@ macro_rules! scenario_tests {
             images_support_off_skips_images,
             max_entry_size_skips_large_content,
             cli_changes_publish,
+            a_late_clear_spares_newer_content,
             pause_skips_capture,
             sensitive_content_is_skipped,
             non_secret_hint_is_captured,
@@ -202,6 +203,30 @@ pub fn cli_changes_publish(d: &dyn Display) {
     wait_until("the clipboard to be cleared", || {
         d.paste_text(&env).is_none()
     });
+}
+
+/// A clear sent for a history that was empty, arriving after content was
+/// stored and published, leaves that content on the clipboard. Paused, as
+/// otherwise the daemon puts back the newest entry once the clipboard is
+/// emptied, hiding the clear.
+pub fn a_late_clear_spares_newer_content(d: &dyn Display) {
+    use std::io::{Read, Write};
+    let env = env(d);
+    let _daemon = env.daemon();
+    env.ok(&["pause"]);
+    env.add("kept");
+    wait_clipboard(d, &env, "kept");
+
+    // As sent by a delete that found the history empty just before the add.
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(env.dir.path().join("saklasak.sock")).unwrap();
+    writeln!(stream, "clear").unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply.trim_end(), "ok");
+    settle();
+    assert_eq!(d.paste_text(&env).as_deref(), Some("kept"));
 }
 
 pub fn pause_skips_capture(d: &dyn Display) {

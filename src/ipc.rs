@@ -19,7 +19,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Request {
     /// Publish the newest entry of the active history.
     Sync,
-    /// Clear the clipboard if the daemon owns it.
+    /// Clear the clipboard if the daemon owns it and the active history is
+    /// empty.
     Clear,
     /// Check that the daemon runs; the reply names its backend.
     Ping,
