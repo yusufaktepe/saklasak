@@ -107,6 +107,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   asking, kept a copy of the entry in the daemon's memory until another
   large paste came along, if ever. The transfer now ends when the app's
   window goes away.
+- `saklasak search -i` missed matches between letters whose lowercase
+  forms differ: Greek final ς and σ (`ΛΟΓΟΣ` in `ΛΟΓΟΣΤΗΣ`), ß and "ss"
+  (`STRASSE` in `Straße`), Turkish dotted and dotless i (`ışık` in
+  `IŞIK`, `istanbul` in `İSTANBUL`), ligatures such as ﬁ, common in text
+  copied from PDFs, and the letters they join (`office` in `oﬃce`), the
+  micro sign and μ (`µm` and `μm`), and the like. These now match each
+  other: every letter Unicode case folding turns into another single
+  letter does (Cherokee aside), and so do ß and the Latin ligatures.
 
 ## [v0.5.2] - 2026-12-20
 

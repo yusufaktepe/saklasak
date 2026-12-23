@@ -157,6 +157,95 @@ struct Columns<'a> {
 /// Columns read by [`entry_from_row`]; `?` placeholders are filled by callers.
 const ENTRY_COLUMNS: &str = "id, kind, mime, size, width, height, favourite, created";
 
+/// The letters that lowercasing leaves different from Unicode case folding,
+/// with what they fold to: every one-to-one difference but Cherokee's (µ
+/// and the Greek symbol forms such as ϕ, final ς, long ſ...), and the
+/// expansions of ß and of the Latin ligatures, common in text copied from
+/// PDFs. Plus Turkish: dotless ı is i, as the lowercase of I is.
+fn fold_char(c: char) -> Option<&'static str> {
+    Some(match c {
+        'µ' => "μ",
+        'ß' => "ss",
+        'ı' => "i",
+        'ſ' => "s",
+        // Iota subscript and prosgegrammeni: look-alikes, so escaped.
+        '\u{345}' | '\u{1fbe}' => "ι",
+        'ς' => "σ",
+        'ϐ' => "β",
+        'ϑ' => "θ",
+        'ϕ' => "φ",
+        'ϖ' => "π",
+        'ϰ' => "κ",
+        'ϱ' => "ρ",
+        'ϵ' => "ε",
+        'ᲀ' => "в",
+        'ᲁ' => "д",
+        'ᲂ' => "о",
+        'ᲃ' => "с",
+        'ᲄ' | 'ᲅ' => "т",
+        'ᲆ' => "ъ",
+        'ᲇ' => "ѣ",
+        'ᲈ' => "ꙋ",
+        'ẛ' => "ṡ",
+        'ﬀ' => "ff",
+        'ﬁ' => "fi",
+        'ﬂ' => "fl",
+        'ﬃ' => "ffi",
+        'ﬄ' => "ffl",
+        'ﬅ' | 'ﬆ' => "st",
+        _ => return None,
+    })
+}
+
+/// Whether a character starting with UTF-8 byte `b` may be one that
+/// [`fold_case`] changes: a letter [`fold_char`] knows, or U+0307.
+fn may_fold(b: u8) -> bool {
+    matches!(b, 0xC2..=0xC5 | 0xCC | 0xCD | 0xCF | 0xE1 | 0xEF)
+}
+
+/// `t` for a case-insensitive comparison: lowercased, then folded with
+/// [`fold_char`], and without the dot İ lowercases to after its i (so
+/// İSTANBUL matches istanbul). Lenient, as a search may be. Text holding
+/// none of those letters is returned as lowercased; the scan decodes only
+/// characters that [`may_fold`], and copies what lies between in one go.
+fn fold_case(t: &str) -> String {
+    let lower = t.to_lowercase();
+    if lower.is_ascii() {
+        return lower;
+    }
+    let bytes = lower.as_bytes();
+    let mut out = String::new();
+    // `lower` up to here is in `out`, changed where needed.
+    let mut done = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !may_fold(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let c = lower[i..].chars().next().unwrap();
+        let folded = match fold_char(c) {
+            Some(f) => Some(f),
+            None if c == '\u{307}' && lower[..i].ends_with('i') => Some(""),
+            None => None,
+        };
+        if let Some(f) = folded {
+            if done == 0 {
+                out.reserve(lower.len());
+            }
+            out.push_str(&lower[done..i]);
+            out.push_str(f);
+            done = i + c.len_utf8();
+        }
+        i += c.len_utf8();
+    }
+    if done == 0 {
+        return lower;
+    }
+    out.push_str(&lower[done..]);
+    out
+}
+
 /// The first `n` characters of `t`.
 fn first_chars(t: &str, n: u64) -> &str {
     match usize::try_from(n)
@@ -797,7 +886,7 @@ impl Store {
 
         let needle = q.contains.as_ref().map(|n| {
             if q.ignore_case {
-                n.to_lowercase()
+                fold_case(n)
             } else {
                 n.clone()
             }
@@ -813,7 +902,7 @@ impl Store {
             if let Some(needle) = &needle {
                 let text = e.text.as_deref().unwrap_or("");
                 let hit = if q.ignore_case {
-                    text.to_lowercase().contains(needle.as_str())
+                    fold_case(text).contains(needle.as_str())
                 } else {
                     text.contains(needle.as_str())
                 };
@@ -1432,6 +1521,58 @@ mod tests {
             ..Default::default()
         };
         assert!(s.list(&h, &q).unwrap().is_empty());
+    }
+
+    /// Letters whose lowercase forms differ still match each other.
+    #[test]
+    fn case_insensitive_search_matches_across_letter_forms() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let found = |text: &str, needle: &str| {
+            let e = add_text(&s, &h, text);
+            let q = ListQuery {
+                contains: Some(needle.into()),
+                ignore_case: true,
+                ..Default::default()
+            };
+            s.list(&h, &q).unwrap().iter().any(|r| r.id == e.id)
+        };
+        for (text, needle) in [
+            ("ος", "Σ"),
+            ("ΛΟΓΟΣΤΗΣ", "ΛΟΓΟΣ"),
+            ("λόγος", "ΛΌΓΟΣ"),
+            ("Straße", "STRASSE"),
+            ("STRASSE", "straße"),
+            ("İSTANBUL", "istanbul"),
+            ("IŞIK", "ışık"),
+            ("ışık", "IŞIK"),
+            ("oﬃce", "OFFICE"),
+            ("ﬁnd", "find"),
+            ("OFFICE", "oﬃce"),
+            ("ſample", "SAMPLE"),
+            ("5 µm", "5 μM"),
+            ("ϕ = ϑ", "Φ = Θ"),
+            ("ᲂкно", "ОКНО"),
+            ("\u{1fbe}", "Ι"),
+        ] {
+            assert!(found(text, needle), "{needle:?} not found in {text:?}");
+        }
+        assert!(!found("λογος", "ΑΛΦΑ"));
+        // Only the dot of İ goes: a decomposed ẋ is not x.
+        assert!(!found("x\u{307}y", "XY"));
+    }
+
+    /// fold_case only looks at characters whose first byte may_fold: every
+    /// letter fold_char knows must start with one.
+    #[test]
+    fn may_fold_covers_every_folded_letter() {
+        let mut buf = [0; 4];
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            if fold_char(c).is_some() || c == '\u{307}' {
+                let first = c.encode_utf8(&mut buf).as_bytes()[0];
+                assert!(may_fold(first), "U+{:04X} starts with {first:#X}", c as u32);
+            }
+        }
     }
 
     #[test]
