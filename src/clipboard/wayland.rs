@@ -37,6 +37,8 @@ trait ControlOps {
     fn clear(&mut self);
     /// Whether one of our sources is the selection or primary selection.
     fn owns(&self) -> bool;
+    /// Whether the source with this ID is our current selection source.
+    fn is_selection(&self, id: &ObjectId) -> bool;
     /// Whether the source with this ID is our primary selection source.
     fn is_primary(&self, id: &ObjectId) -> bool;
     /// Forget the source with this ID after the compositor cancelled it.

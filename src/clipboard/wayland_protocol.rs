@@ -86,12 +86,16 @@ impl ControlOps for Control {
         self.source.is_some() || self.primary.is_some()
     }
 
+    fn is_selection(&self, id: &ObjectId) -> bool {
+        self.source.as_ref().is_some_and(|s| &s.id() == id)
+    }
+
     fn is_primary(&self, id: &ObjectId) -> bool {
         self.primary.as_ref().is_some_and(|s| &s.id() == id)
     }
 
     fn cancelled(&mut self, id: &ObjectId) {
-        if self.source.as_ref().is_some_and(|s| &s.id() == id) {
+        if self.is_selection(id) {
             self.source = None;
         }
         if self.is_primary(id) {
@@ -156,16 +160,20 @@ impl Dispatch<Source, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let primary = state
-            .control
-            .as_ref()
-            .is_some_and(|c| c.is_primary(&source.id()));
+        let id = source.id();
+        let primary = state.control.as_ref().is_some_and(|c| c.is_primary(&id));
         match event {
             source::Event::Send { mime_type, fd } => state.on_send(&mime_type, fd, primary),
             source::Event::Cancelled => {
                 // Another client took the selection (or primary selection).
+                // Its content goes too, unless this is a source we already
+                // replaced: pastes in progress keep their own reference.
+                let selection = state.control.as_ref().is_some_and(|c| c.is_selection(&id));
                 if let Some(control) = state.control.as_mut() {
-                    control.cancelled(&source.id());
+                    control.cancelled(&id);
+                }
+                if selection {
+                    state.payload = None;
                 }
                 if primary {
                     state.primary_payload = None;

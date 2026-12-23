@@ -95,6 +95,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   app copied could clear that app's new clipboard content, when the
   daemon had yet to learn it no longer owned the clipboard. It now gives
   up only a selection still its own.
+- Wayland: the daemon kept the content it had published in memory after
+  another app took the clipboard, until it published something else.
+  With capture paused, or the new copy skipped, a large entry stayed
+  held. It is now released as soon as the clipboard is taken.
 
 ## [v0.5.2] - 2026-12-20
 
