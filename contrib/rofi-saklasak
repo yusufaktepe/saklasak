@@ -335,10 +335,16 @@ ends_in_newline() {
 
 # Edit a text entry in Editor; show an image in Viewer.
 edit_entry() {
-	local id=$1 file orig
+	local id=$1 file orig image
 
 	if is_image "$id"; then
-		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
+		# Its file may be missing or unreadable: then say why in the menu,
+		# rather than start the viewer with no file.
+		if ! image=$(saklasak get-path "$id" 2>&1); then
+			Status=${image:-"saklasak get-path failed"}
+			return
+		fi
+		setsid -f "${Viewer[@]}" "$image" >/dev/null 2>&1
 		State=quit
 		return
 	fi

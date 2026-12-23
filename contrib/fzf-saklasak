@@ -247,10 +247,16 @@ ends_in_newline() {
 
 # Edit a text entry in Editor, here; open an image in Viewer.
 edit() {
-	local id=$1 file orig paused
+	local id=$1 file orig paused image
 
 	if is_image "$id"; then
-		setsid -f "${Viewer[@]}" "$(saklasak get-path "$id")" >/dev/null 2>&1
+		# Its file may be missing or unreadable: then say why, rather than
+		# start the viewer with no file.
+		if ! image=$(saklasak get-path "$id" 2>&1); then
+			say "${image:-saklasak get-path failed}"
+			return
+		fi
+		setsid -f "${Viewer[@]}" "$image" >/dev/null 2>&1
 		return
 	fi
 	# The text is kept in files, compared and stored as they are: a shell

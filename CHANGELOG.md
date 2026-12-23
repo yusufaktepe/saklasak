@@ -69,6 +69,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rofi-saklasak` could not back up a history named with more than 44
   characters: the date it adds made the backup's name longer than the
   64 characters saklasak allows. The name is now shortened to leave room.
+- Opening an image entry from `rofi-saklasak` or `fzf-saklasak` started
+  the image viewer with no file when the entry's image was missing or
+  unreadable, and the reason was lost. The menu now shows it instead.
 - `saklasak delete-history` without `--force` could delete a favourite:
   it checked for favourites before waiting for the database, so an entry
   marked as a favourite meanwhile was deleted with the history. The check
