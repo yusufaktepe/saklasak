@@ -578,26 +578,34 @@ impl Store {
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
         let seq = self.next_seq(h.id)?;
-        let existing: Option<i64> = tx
+        let existing: Option<(i64, Option<String>)> = tx
             .query_row(
-                "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2
+                "SELECT id, path FROM entries WHERE history_id = ?1 AND hash = ?2
                  ORDER BY seq DESC LIMIT 1",
                 params![h.id, hash],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
 
-        let stored = if let Some(id) = existing {
+        let stored = if let Some((id, path)) = existing {
             match clip {
                 Clip::Text(t) => tx.execute(
                     "UPDATE entries SET text = ?1, preview = ?5,
                                 size = ?2, seq = ?3 WHERE id = ?4",
                     params![t, t.len() as i64, seq, id, stored_preview(t)],
                 )?,
-                Clip::Image { .. } => tx.execute(
-                    "UPDATE entries SET seq = ?1 WHERE id = ?2",
-                    params![seq, id],
-                )?,
+                Clip::Image { data, .. } => {
+                    // Put back a file gone missing, deleted by hand for
+                    // example, rather than keep an entry that cannot be read.
+                    // Nothing is written when it is there.
+                    if let Some(path) = &path {
+                        self.images.save(path, data)?;
+                    }
+                    tx.execute(
+                        "UPDATE entries SET seq = ?1 WHERE id = ?2",
+                        params![seq, id],
+                    )?
+                }
             };
             Stored {
                 id,
@@ -973,16 +981,21 @@ impl Store {
         // Read under the write lock: see add.
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
-        let other: Option<i64> = tx
+        let other: Option<(i64, Option<String>)> = tx
             .query_row(
-                "SELECT id FROM entries WHERE history_id = ?1 AND hash = ?2 AND id != ?3
+                "SELECT id, path FROM entries WHERE history_id = ?1 AND hash = ?2 AND id != ?3
                  ORDER BY seq DESC LIMIT 1",
                 params![h.id, hash, id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         let old_paths;
-        let stored = if let Some(other) = other {
+        let stored = if let Some((other, path)) = other {
+            // Put back the match's file if it has gone missing, as add does,
+            // before deleting the entry it replaces.
+            if let (Clip::Image { data, .. }, Some(path)) = (clip, &path) {
+                self.images.save(path, data)?;
+            }
             let fav: bool =
                 tx.query_row("SELECT favourite FROM entries WHERE id = ?1", [id], |r| {
                     r.get(0)

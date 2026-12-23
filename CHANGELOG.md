@@ -115,6 +115,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `saklasak backup-history` of a history deleted while it waited for the
   database created an empty backup and reported success. It now fails
   with "no history named".
+- Adding an image again, by copying it or with `saklasak add-image`,
+  left its entry unreadable when the image file had gone missing, deleted
+  by hand for example: it reported success, but `get` and `select` failed
+  until the daemon's next start removed the entry, favourite or not.
+  `saklasak replace-image` with such an image also deleted the entry it
+  replaced, leaving only the unreadable one. The file is now written
+  again, the entry keeping its ID and favourite mark.
 - X11: `saklasak empty`, or deleting the last entry, right after another
   app copied could clear that app's new clipboard content, when the
   daemon had yet to learn it no longer owned the clipboard. It now gives

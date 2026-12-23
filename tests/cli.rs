@@ -570,6 +570,44 @@ fn image_files_are_shared_and_released() {
 }
 
 #[test]
+fn adding_an_image_again_restores_its_missing_file() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    let image = png(2, 2, 50);
+    let id = env.ok_with(&["add-image"], &image);
+    env.ok(&["fav", id.trim()]);
+    env.add("newer");
+    for entry in std::fs::read_dir(&images).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    assert!(env.fail(&["get", id.trim()]).contains("cannot read image"));
+
+    assert_eq!(env.ok_with(&["add-image"], &image), id);
+    assert_eq!(env.run_with(&["get", "@0"], b"").stdout, image);
+    assert_eq!(rows(&env, &["--favourites", "--raw"]).len(), 1);
+    assert_eq!(env.ok(&["history-size"]), "2\n");
+}
+
+#[test]
+fn replacing_with_an_image_held_elsewhere_restores_its_missing_file() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    let (a, b) = (png(2, 2, 10), png(3, 3, 20));
+    let a_id = env.ok_with(&["add-image"], &a);
+    env.ok_with(&["add-image"], &b);
+    for entry in std::fs::read_dir(&images).unwrap() {
+        let path = entry.unwrap().path();
+        if std::fs::read(&path).unwrap() == b {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    env.ok_with(&["replace-image", a_id.trim()], &b);
+    assert_eq!(env.ok(&["history-size"]), "1\n");
+    assert_eq!(env.run_with(&["get", "@0"], b"").stdout, b);
+}
+
+#[test]
 fn settings() {
     let env = Env::new();
     assert_eq!(
