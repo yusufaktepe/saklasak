@@ -31,6 +31,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in `rofi-saklasak` was created as `new`. `fzf-saklasak` also deleted
   or renamed `work` when the history picked was `work` followed by
   spaces. The menus now act on exact names.
+- Saving a text entry over an existing file from `rofi-saklasak` or
+  `fzf-saklasak` emptied the file when the entry could not be read, such
+  as one pruned from the history while the menu was open. The text is
+  now read first, and the file written only once it was.
 - `saklasak delete-history` without `--force` could delete a favourite:
   it checked for favourites before waiting for the database, so an entry
   marked as a favourite meanwhile was deleted with the history. The check

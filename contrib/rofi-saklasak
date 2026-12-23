@@ -475,7 +475,7 @@ pick_dir() (
 )
 
 save_entry() {
-	local id=$1 dir name file image failed suffix=
+	local id=$1 dir name file tmp image failed suffix=
 
 	# Images are files in saklasak's store, named with their format's
 	# extension (.png, .jpg...); get-path fails for text.
@@ -496,7 +496,12 @@ save_entry() {
 	if [[ $image ]]; then
 		cp -- "$image" "$file" 2>/dev/null || failed=1
 	else
-		saklasak get "$id" 2>/dev/null > "$file" || failed=1
+		# Fetched first, so a failure (the entry gone meanwhile) leaves a
+		# file being overwritten as it was. The file is then written in
+		# place, keeping its permissions and links.
+		tmp=$(mktemp "$Work/save.XXXXXX") || return
+		{ saklasak get "$id" > "$tmp" && cat -- "$tmp" > "$file"; } 2>/dev/null || failed=1
+		rm -f -- "$tmp"
 	fi
 	if [[ $failed ]]; then
 		Status="Cannot write $file"

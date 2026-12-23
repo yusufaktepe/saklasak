@@ -349,7 +349,7 @@ qr_entry() {
 
 # Save an entry to a file, asking for its path; images get their extension.
 save_entry() {
-	local id=$1 image suffix='' file ok
+	local id=$1 image suffix='' file tmp ok
 	if image=$(saklasak get-path "$id" 2>/dev/null); then
 		suffix=.${image##*.}
 	fi
@@ -362,7 +362,12 @@ save_entry() {
 	if [[ $image ]]; then
 		cp -- "$image" "$file" 2>/dev/null && ok=1
 	else
-		saklasak get "$id" > "$file" 2>/dev/null && ok=1
+		# Fetched first, so a failure (the entry gone meanwhile) leaves a
+		# file being overwritten as it was. The file is then written in
+		# place, keeping its permissions and links.
+		tmp=$(mktemp "$State/save.XXXXXX") || return
+		{ saklasak get "$id" > "$tmp" && cat -- "$tmp" > "$file"; } 2>/dev/null && ok=1
+		rm -f -- "$tmp"
 	fi
 	if [[ $ok ]]; then say "Saved to $file"; else say "Cannot write $file"; fi
 }
