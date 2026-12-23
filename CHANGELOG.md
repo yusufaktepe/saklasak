@@ -112,6 +112,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   When a switch went to the history being deleted, the clipboard kept
   that history's entry. It now decides what becomes active under the
   lock it deletes with.
+- `saklasak replace` could leave the clipboard with an entry's old
+  content: when a `select` of the same entry came while it waited for the
+  database, the entry was replaced as the newest, yet the clipboard was
+  not refreshed. It now decides whether to refresh under the lock it
+  replaces with.
 - `saklasak backup-history` of a history deleted while it waited for the
   database created an empty backup and reported success. It now fails
   with "no history named".

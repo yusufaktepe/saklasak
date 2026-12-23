@@ -369,11 +369,10 @@ impl Ctx {
             }
         };
         let id = self.resolve(&h, &args.positional[0])?;
-        let top_before = self.store.top(&h)?;
         // Replacements keep trailing whitespace exactly as given.
         let clip = store::prepare(clip, &self.store.settings()?, true)?;
-        let stored = self.store.replace(&h, id, &clip)?;
-        if stored.duplicate || top_before == Some(id) {
+        let (stored, newest_changed) = self.store.replace(&h, id, &clip)?;
+        if newest_changed {
             self.sync(false)?;
         }
         outln!("{}", stored.id)?;

@@ -976,8 +976,14 @@ impl Store {
     /// content. If another entry already holds that content, the replaced
     /// entry is deleted (passing on its favourite mark) and the match is moved
     /// to the top instead.
-    pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<Stored> {
+    ///
+    /// Also returns whether the newest entry of `h` changed, so that the
+    /// clipboard showing it needs refreshing: on a match, or when `id` was
+    /// the newest. Decided under the write lock: an entry selected while this
+    /// waited for it is the newest by the time it is replaced.
+    pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<(Stored, bool)> {
         let tx = self.write_tx()?;
+        let was_newest = self.top(h)? == Some(id);
         // Read under the write lock: see add.
         let s = self.settings()?;
         let hash = content_hash(clip, s.ignore_trailing);
@@ -1053,7 +1059,7 @@ impl Store {
         };
         tx.commit()?;
         self.release_images(&old_paths)?;
-        Ok(stored)
+        Ok((stored, stored.duplicate || was_newest))
     }
 
     /// Copy entry `id` to the top of history `dest`; if `dest` already holds
@@ -1485,7 +1491,7 @@ mod tests {
         s.set_favourites(&[a.id], true).unwrap();
 
         // In place: same ID and position; trailing whitespace is preserved.
-        let r = s.replace(&h, a.id, &Clip::Text("A \n".into())).unwrap();
+        let (r, _) = s.replace(&h, a.id, &Clip::Text("A \n".into())).unwrap();
         assert_eq!(
             r,
             Stored {
@@ -1497,7 +1503,7 @@ mod tests {
         assert_eq!(s.content(a.id).unwrap(), Clip::Text("A \n".into()));
 
         // Onto another entry's content: the match wins and inherits the mark.
-        let r = s.replace(&h, a.id, &Clip::Text("b".into())).unwrap();
+        let (r, _) = s.replace(&h, a.id, &Clip::Text("b".into())).unwrap();
         assert_eq!(
             r,
             Stored {
@@ -1959,6 +1965,43 @@ mod tests {
             "entries share a position: {seqs:?}"
         );
         assert_eq!(writer.top(&h).unwrap(), Some(old.id));
+    }
+
+    /// An entry selected while a replace of it waits for the write lock is the
+    /// newest by the time it is replaced: the clipboard, showing its old
+    /// content, must be refreshed.
+    #[test]
+    fn replace_sees_its_entry_selected_while_it_waits() {
+        let (_dir, open) = shared_store();
+        let selector = open();
+        let h = selector.active_history().unwrap();
+        let edited = add_text(&selector, &h, "old");
+        add_text(&selector, &h, "newer");
+        // Read before the lock, the replaced entry is not the newest.
+        assert_ne!(selector.top(&h).unwrap(), Some(edited.id));
+
+        let tx = selector.write_tx().unwrap();
+        let replacer = {
+            let (open, h) = (open.clone(), h.clone());
+            std::thread::spawn(move || {
+                open()
+                    .replace(&h, edited.id, &Clip::Text("edited".into()))
+                    .unwrap()
+            })
+        };
+        let_it_wait();
+        // As touch does, holding the lock the replace waits for.
+        let seq = selector.next_seq(h.id).unwrap();
+        tx.execute(
+            "UPDATE entries SET seq = ?1 WHERE id = ?2",
+            params![seq, edited.id],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let (stored, refresh) = replacer.join().unwrap();
+        assert_eq!(stored.id, edited.id);
+        assert!(refresh, "the clipboard keeps \"old\"");
     }
 
     /// A copy to another history waiting for the write lock while
