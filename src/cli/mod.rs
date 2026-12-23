@@ -59,25 +59,13 @@ pub fn run() -> Result<std::process::ExitCode> {
         }
         Some(other) => return Err(other.unexpected().into()),
     };
-    let paths = Paths::from_env()?;
 
-    // Commands that do not need the database.
+    // Commands that need no data directory: they must work where none can
+    // be made, such as a package build generating completions, or storage
+    // failing while the daemon still has to be stopped.
     match command.as_deref() {
         Some("help") => {
             out!("{HELP}")?;
-            return Ok(std::process::ExitCode::SUCCESS);
-        }
-        Some("daemon") => {
-            let args = Args::parse(&mut parser, &["-v", "--verbose"], &[])?;
-            args.expect(0, 0, "daemon [-v]")?;
-            crate::daemon::run(&paths, args.has("-v") || args.has("--verbose"))?;
-            return Ok(std::process::ExitCode::SUCCESS);
-        }
-        Some("quit") => {
-            Args::parse(&mut parser, &[], &[])?.expect(0, 0, "quit")?;
-            if ipc::send(&paths.socket, Request::Quit)?.is_none() {
-                bail!("the daemon is not running");
-            }
             return Ok(std::process::ExitCode::SUCCESS);
         }
         Some("completions") => {
@@ -91,7 +79,23 @@ pub fn run() -> Result<std::process::ExitCode> {
             out!("{script}")?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
+        Some("quit") => {
+            Args::parse(&mut parser, &[], &[])?.expect(0, 0, "quit")?;
+            if ipc::send(&Paths::socket_from_env(), Request::Quit)?.is_none() {
+                bail!("the daemon is not running");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         _ => {}
+    }
+    let paths = Paths::from_env()?;
+
+    // The daemon needs the data directory, but not the database open here.
+    if command.as_deref() == Some("daemon") {
+        let args = Args::parse(&mut parser, &["-v", "--verbose"], &[])?;
+        args.expect(0, 0, "daemon [-v]")?;
+        crate::daemon::run(&paths, args.has("-v") || args.has("--verbose"))?;
+        return Ok(std::process::ExitCode::SUCCESS);
     }
 
     let ctx = Ctx {

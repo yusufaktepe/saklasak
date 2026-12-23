@@ -25,11 +25,17 @@ impl Paths {
             Some(dir) => PathBuf::from(dir),
             None => xdg_data_home()?.join("saklasak"),
         };
-        let socket = match env::var_os("SAKLASAK_SOCKET") {
+        Self::new(data_dir, Self::socket_from_env())
+    }
+
+    /// The daemon socket's path from the environment. Unlike the data
+    /// directories, nothing is created: `quit` must reach the daemon even
+    /// when they cannot be.
+    pub fn socket_from_env() -> PathBuf {
+        match env::var_os("SAKLASAK_SOCKET") {
             Some(path) => PathBuf::from(path),
             None => runtime_dir().join("saklasak.sock"),
-        };
-        Self::new(data_dir, socket)
+        }
     }
 
     /// Build paths rooted at `data_dir`, creating the directories if needed.

@@ -121,6 +121,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fish completion took any word on the line for the command: after
   `saklasak rename-history merge` it offered entries, as for `merge`. It
   now looks only at the first word, as zsh completion does.
+- `saklasak help`, `completions` and `quit` created the data directory,
+  and failed where it could not be made: a package build generating
+  completion files, or storage failing while the daemon had to be
+  stopped. They no longer touch it.
 - Wayland: a copy offering a password manager's hint gave the daemon 3
   seconds to read the hint and 3 more for the content, so a slow app
   could keep it from answering commands for 6 seconds. A capture now has

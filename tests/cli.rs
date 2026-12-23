@@ -12,6 +12,79 @@ fn rows(env: &Env, args: &[&str]) -> Vec<String> {
     env.ok(&full).lines().map(str::to_string).collect()
 }
 
+/// Commands that need no data directory work where none can be made, and
+/// make none: a package build may generate completions without a home.
+#[test]
+fn help_and_completions_need_no_data_directory() {
+    let env = Env::new();
+    for args in [
+        &["help"][..],
+        &["--help"],
+        &["--version"],
+        &["completions", "zsh"],
+        &["completions", "fish"],
+    ] {
+        let out = env
+            .command(BIN)
+            .args(args)
+            .env("SAKLASAK_DATA_DIR", "/dev/null/saklasak")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && !out.stdout.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // Elsewhere, nothing is created.
+    for args in [&["help"][..], &["completions", "zsh"]] {
+        env.ok(args);
+    }
+    assert!(
+        !env.dir.path().join("data").exists(),
+        "created the data directory"
+    );
+}
+
+/// quit reaches the daemon however the data directory fares: storage
+/// failing is when it may have to be stopped.
+#[test]
+fn quit_needs_no_data_directory() {
+    use std::io::{BufRead, BufReader, Write};
+    let env = Env::new();
+    let quit = || {
+        env.command(BIN)
+            .arg("quit")
+            .env("SAKLASAK_DATA_DIR", "/dev/null/saklasak")
+            .output()
+            .unwrap()
+    };
+
+    // A stand-in daemon that answers one request.
+    let socket = env.dir.path().join("saklasak.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        writeln!(&stream, "ok").unwrap();
+        request
+    });
+    let out = quit();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(daemon.join().unwrap().trim_end(), "quit");
+
+    std::fs::remove_file(&socket).unwrap();
+    let out = quit();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("the daemon is not running"), "{stderr}");
+}
+
 #[test]
 fn help_and_version() {
     let env = Env::new();
