@@ -34,6 +34,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The daemon now holds a lock while it runs, on `saklasak.sock.lock` next
   to its socket, and a second one refuses to start at once, where before
   it was refused only once ready to listen, after its startup cleanup.
+- A command could wait without end for a daemon that had stopped taking
+  connections, stopped or stuck, once enough commands were waiting for it:
+  the 5-second limit on the daemon's answer began only once connected. It
+  now covers connecting too, so `saklasak quit` or `status` reports that
+  the daemon did not answer.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was

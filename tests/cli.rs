@@ -85,6 +85,51 @@ fn quit_needs_no_data_directory() {
     assert!(stderr.contains("the daemon is not running"), "{stderr}");
 }
 
+/// A daemon that takes no connections, stopped or stuck, fails a command
+/// within the reply timeout once its queue is full, rather than leaving it
+/// waiting to connect.
+#[test]
+fn a_full_daemon_queue_fails_within_the_timeout() {
+    use std::os::fd::AsRawFd;
+    let env = Env::new();
+    let socket = env.dir.path().join("saklasak.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // Room for one connection waiting, taken at once.
+    // SAFETY: listen on a listening socket only resets its queue's length.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _waiting = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+
+    let mut status = env
+        .command(BIN)
+        .arg("status")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let ended = loop {
+        if let Some(code) = status.try_wait().unwrap() {
+            break Some(code);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            status.kill().unwrap();
+            status.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut status.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(
+        ended.is_some_and(|c| !c.success()),
+        "still waiting: {stderr}"
+    );
+    assert!(
+        stderr.contains("did not answer within 5 seconds"),
+        "{stderr}"
+    );
+    drop(listener);
+}
+
 #[test]
 fn help_and_version() {
     let env = Env::new();
