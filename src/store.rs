@@ -1139,11 +1139,26 @@ impl Store {
 
     /// Set `ignore-trailing` to `value` and recompute text hashes for it, in
     /// one transaction: nobody sees the new value with the old hashes, and
-    /// an interrupted change leaves neither.
+    /// an interrupted change leaves neither. The value it already has needs
+    /// no recomputing, which holds the write lock for a while in a large
+    /// history, unless a recompute is still owed (see [`REHASH_PENDING`]).
+    ///
+    /// [`REHASH_PENDING`]: settings::REHASH_PENDING
     pub fn set_ignore_trailing(&self, value: &str) -> Result<()> {
+        let def = settings::def("ignore-trailing").unwrap();
         let tx = self.write_tx()?;
-        settings::set(&self.conn, settings::def("ignore-trailing").unwrap(), value)?;
-        self.rehash_locked()?;
+        // Compared under the write lock, so another change cannot slip in.
+        let current = if self.settings()?.ignore_trailing {
+            "on"
+        } else {
+            "off"
+        };
+        let unchanged = settings::normalize(def, value)? == current
+            && settings::get_raw(&self.conn, settings::REHASH_PENDING)?.is_none();
+        settings::set(&self.conn, def, value)?;
+        if !unchanged {
+            self.rehash_locked()?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1478,6 +1493,40 @@ mod tests {
         assert!(s.entry(fav.id).is_ok());
         assert!(s.set_history_limit("0").is_err());
         assert_eq!(s.settings().unwrap().history_limit, 1);
+    }
+
+    /// Setting ignore-trailing to the value it has recomputes no hash; a
+    /// real change, or a recompute still owed, does.
+    #[test]
+    fn unchanged_ignore_trailing_skips_the_rehash() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let e = add_text(&s, &h, "foo  ");
+        let hash = |s: &Store| -> Vec<u8> {
+            s.conn
+                .query_row("SELECT hash FROM entries WHERE id = ?1", [e.id], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        let stale = || {
+            s.conn
+                .execute("UPDATE entries SET hash = x'00' WHERE id = ?1", [e.id])
+                .unwrap()
+        };
+
+        stale();
+        s.set_ignore_trailing("off").unwrap();
+        assert_eq!(hash(&s), [0], "rehashed for the value it already had");
+
+        s.set_ignore_trailing("on").unwrap();
+        assert_ne!(hash(&s), [0], "a change was not rehashed");
+
+        stale();
+        settings::set_raw(&s.conn, settings::REHASH_PENDING, "1").unwrap();
+        s.set_ignore_trailing("on").unwrap();
+        assert_ne!(hash(&s), [0], "a recompute still owed was skipped");
+        assert!(s.set_ignore_trailing("maybe").is_err());
     }
 
     #[test]

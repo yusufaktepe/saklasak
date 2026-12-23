@@ -126,6 +126,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the old value, so later copies of the same text were stored again.
   The setting and the recomputed checks now change together, and each
   copy reads the setting as it is stored.
+- Setting `ignore-trailing` to the value it already had recomputed every
+  entry's duplicate check, holding up the daemon's storing of copies for
+  a while in a large history. It now leaves them as they are.
 - `saklasak history-limit` stored the new limit, then read it again and
   pruned each history in steps of their own: with another limit change
   and new entries in between, it could prune with a limit already
