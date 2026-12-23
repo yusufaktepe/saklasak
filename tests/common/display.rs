@@ -61,9 +61,32 @@ fn spawn_with_input(mut cmd: Command, data: &[u8]) -> Child {
     child
 }
 
+/// Run a clipboard tool and return its output, or `None` if it failed.
+///
+/// A paste waits for the owner, often the daemon under test, to send all of
+/// its content: one that never finishes fails the test within 10 seconds,
+/// instead of hanging it.
 fn output(mut cmd: Command) -> Option<Vec<u8>> {
-    let out = cmd.stderr(Stdio::null()).output().unwrap();
-    out.status.success().then_some(out.stdout)
+    let tool = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+        let _ = tx.send(out);
+    });
+    let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{tool} did not finish within 10 seconds");
+    };
+    child.wait().unwrap().success().then_some(out)
 }
 
 // ----- X11 -----
