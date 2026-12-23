@@ -428,6 +428,16 @@ impl Store {
     /// Copy every entry of `src` into a new history `dest`.
     pub fn copy_history(&self, src: &History, dest: &str, skip_images: bool) -> Result<History> {
         let tx = self.write_tx()?;
+        // A source deleted while this waited for the lock would copy as an
+        // empty history.
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM histories WHERE id = ?1)",
+            [src.id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            bail!("no history named '{}'", src.name);
+        }
         let new = self.create_history(dest)?;
         // seq values are only compared within a history, so copying them
         // keeps the order.
@@ -1728,6 +1738,33 @@ mod tests {
         );
         let stored = settings::get_raw(&switcher.conn, settings::ACTIVE_HISTORY).unwrap();
         assert_eq!(stored, Some(default.id.to_string()));
+    }
+
+    /// A backup waiting for the write lock while its source is deleted fails,
+    /// instead of making an empty copy.
+    #[test]
+    fn copy_history_of_a_history_deleted_while_it_waits_fails() {
+        let (_dir, open) = shared_store();
+        let deleter = open();
+        let work = deleter.create_history("work").unwrap();
+        add_text(&deleter, &work, "kept?");
+
+        let tx = deleter.write_tx().unwrap();
+        let backup = {
+            let open = open.clone();
+            let work = work.clone();
+            std::thread::spawn(move || open().copy_history(&work, "saved", false))
+        };
+        let_it_wait();
+        deleter
+            .conn
+            .execute("DELETE FROM histories WHERE id = ?1", [work.id])
+            .unwrap();
+        tx.commit().unwrap();
+
+        let err = backup.join().unwrap().unwrap_err().to_string();
+        assert_eq!(err, "no history named 'work'");
+        assert!(deleter.history_by_name("saved").unwrap().is_none());
     }
 
     /// A select whose entry moves up while another process stores a copy
