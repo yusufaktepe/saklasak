@@ -69,6 +69,8 @@ struct Owned {
 pub struct X11 {
     conn: RustConnection,
     window: Window,
+    /// The root window, parent of each capture's requestor window.
+    root: Window,
     atoms: Atoms,
     /// Content of the CLIPBOARD selection while saklasak owns it.
     clipboard: Option<Owned>,
@@ -126,6 +128,7 @@ impl X11 {
             conn,
             window,
             atoms,
+            root,
             clipboard: None,
             primary: None,
             incr: Vec::new(),
@@ -197,17 +200,19 @@ impl X11 {
         }
     }
 
-    /// Convert the clipboard to `target` and return the bytes, following
-    /// INCR transfers; fail if they are not all in by `deadline`, however
-    /// steadily the owner sends them. `Ok(None)` when larger than `max`.
+    /// Convert the clipboard to `target` into a property of window `win`
+    /// and return the bytes, following INCR transfers; fail if they are not
+    /// all in by `deadline`, however steadily the owner sends them.
+    /// `Ok(None)` when larger than `max`.
     fn convert(
         &mut self,
+        win: Window,
         target: Atom,
         time: Timestamp,
         max: Option<u64>,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>> {
-        let (win, prop) = (self.window, self.atoms.SAKLASAK_DATA);
+        let prop = self.atoms.SAKLASAK_DATA;
         self.conn.delete_property(win, prop)?;
         self.conn
             .convert_selection(win, self.atoms.CLIPBOARD, target, prop, time)?;
@@ -255,10 +260,42 @@ impl X11 {
     /// Read the content another client just put on the clipboard. The whole
     /// capture gets READ_TIMEOUT, as on Wayland: the daemon answers no
     /// command meanwhile, so a slow owner must not hold it for longer.
+    ///
+    /// The replies go to a window of the capture's own, destroyed when it
+    /// ends: replies carry no request ID, so an owner answering a capture
+    /// that already gave up would otherwise be taken for the next one, its
+    /// data perhaps stored in place of the new copy. Writing to a window
+    /// that is gone fails at that owner instead.
     fn capture(&mut self, time: Timestamp, policy: &Policy) -> Result<Event> {
         let deadline = Instant::now() + READ_TIMEOUT;
+        let win = self.conn.generate_id()?;
+        self.conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            win,
+            self.root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )?;
+        let result = self.capture_into(win, time, policy, deadline);
+        self.conn.destroy_window(win)?;
+        result
+    }
+
+    fn capture_into(
+        &mut self,
+        win: Window,
+        time: Timestamp,
+        policy: &Policy,
+        deadline: Instant,
+    ) -> Result<Event> {
         let targets = self
-            .convert(self.atoms.TARGETS, time, Some(64 * 1024), deadline)?
+            .convert(win, self.atoms.TARGETS, time, Some(64 * 1024), deadline)?
             .unwrap_or_default();
         let mut types = Vec::new();
         for chunk in targets.as_chunks::<4>().0 {
@@ -266,7 +303,7 @@ impl X11 {
         }
         capture(&types, policy, |name, max| {
             let atom = self.atom(name)?;
-            self.convert(atom, time, max, deadline)
+            self.convert(win, atom, time, max, deadline)
         })
     }
 
@@ -751,13 +788,129 @@ mod tests {
         owner_ready.recv().unwrap();
 
         let started = Instant::now();
-        let utf8 = ours.atoms.UTF8_STRING;
-        let read = ours.convert(utf8, CURRENT_TIME, None, Instant::now() + READ_TIMEOUT);
+        let (win, utf8) = (ours.window, ours.atoms.UTF8_STRING);
+        let read = ours.convert(win, utf8, CURRENT_TIME, None, Instant::now() + READ_TIMEOUT);
         let took = started.elapsed();
         assert!(read.is_err(), "the slow transfer was read in full");
         assert!(
             took < READ_TIMEOUT + Duration::from_millis(500),
             "gave up after {took:?}"
+        );
+    }
+
+    /// A fake clipboard owner on its own connection. Once `go` fires, it
+    /// takes the clipboard, says so on `ready`, and answers TARGETS with
+    /// UTF8_STRING and UTF8_STRING with `text`; its first answer comes
+    /// `delays.0` late, the others `delays.1`.
+    fn fake_owner(
+        display: String,
+        text: &'static str,
+        delays: (Duration, Duration),
+        go: std::sync::mpsc::Receiver<()>,
+        ready: std::sync::mpsc::Sender<()>,
+    ) {
+        std::thread::spawn(move || -> Result<()> {
+            let (conn, screen) = x11rb::connect(Some(&display))?;
+            let atom = |name: &str| -> Result<Atom> {
+                Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+            };
+            let (clipboard, targets) = (atom("CLIPBOARD")?, atom("TARGETS")?);
+            let utf8 = atom("UTF8_STRING")?;
+            let window = conn.generate_id()?;
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                conn.setup().roots[screen].root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )?;
+            go.recv()?;
+            conn.set_selection_owner(window, clipboard, CURRENT_TIME)?;
+            conn.sync()?;
+            ready.send(())?;
+            let mut delay = delays.0;
+            loop {
+                let XEvent::SelectionRequest(req) = conn.wait_for_event()? else {
+                    continue;
+                };
+                std::thread::sleep(std::mem::replace(&mut delay, delays.1));
+                // To a window gone meanwhile, these fail here, harmlessly.
+                if req.target == targets {
+                    let list = [utf8];
+                    conn.change_property32(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        req.property,
+                        AtomEnum::ATOM,
+                        &list,
+                    )?;
+                } else {
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        req.property,
+                        utf8,
+                        text.as_bytes(),
+                    )?;
+                }
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: req.time,
+                    requestor: req.requestor,
+                    selection: req.selection,
+                    target: req.target,
+                    property: req.property,
+                };
+                conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
+                conn.flush()?;
+            }
+        });
+    }
+
+    /// The late answer of an owner whose capture gave up must not be taken
+    /// for an answer of the next owner's capture.
+    #[test]
+    fn a_late_answer_does_not_reach_the_next_capture() {
+        let Some(x) = Xvfb::start() else { return };
+        let mut ours = X11::connect_to(Some(&x.1)).unwrap();
+        let policy = Policy {
+            capture: true,
+            images: true,
+            max_size: None,
+        };
+        let owner = |text, delays| {
+            let (go, go_rx) = std::sync::mpsc::channel();
+            let (ready_tx, ready) = std::sync::mpsc::channel();
+            fake_owner(x.1.clone(), text, delays, go_rx, ready_tx);
+            (go, ready)
+        };
+        // A answers after its capture gives up, while B's capture waits. B
+        // then pauses between answers, so each stays readable a while: a
+        // capture taking one for another reads the wrong one every time.
+        let late = READ_TIMEOUT + Duration::from_secs(1);
+        let (go_a, ready_a) = owner("from A", (late, Duration::ZERO));
+        let pause = Duration::from_millis(300);
+        let (go_b, ready_b) = owner("from B", (Duration::from_secs(2), pause));
+
+        go_a.send(()).unwrap();
+        ready_a.recv().unwrap();
+        assert!(
+            ours.capture(CURRENT_TIME, &policy).is_err(),
+            "A answered in time"
+        );
+        go_b.send(()).unwrap();
+        ready_b.recv().unwrap();
+        let got = ours.capture(CURRENT_TIME, &policy).unwrap();
+        assert!(
+            matches!(&got, Event::Copied(Clip::Text(t)) if t == "from B"),
+            "captured {got:?} instead of B's text"
         );
     }
 

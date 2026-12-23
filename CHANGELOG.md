@@ -111,6 +111,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   daemon from answering commands (`saklasak status` timed out) for as long
   as it went on: each piece had 3 seconds again. A capture now has 3
   seconds in all; a copy that takes longer is skipped.
+- X11: an app answering a capture that had already given up could have
+  its late answer taken for the next copy's: that copy was then missing
+  from the history, or replaced by wrong content, also on the clipboard.
+  Each capture now gets its own window for answers, gone once it ends.
 - Wayland: a copy offering a password manager's hint gave the daemon 3
   seconds to read the hint and 3 more for the content, so a slow app
   could keep it from answering commands for 6 seconds. A capture now has
