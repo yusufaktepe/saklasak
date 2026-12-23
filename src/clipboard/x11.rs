@@ -198,15 +198,16 @@ impl X11 {
     }
 
     /// Convert the clipboard to `target` and return the bytes, following
-    /// INCR transfers. `Ok(None)` when larger than `max`.
+    /// INCR transfers; fail if they are not all in by `deadline`, however
+    /// steadily the owner sends them. `Ok(None)` when larger than `max`.
     fn convert(
         &mut self,
         target: Atom,
         time: Timestamp,
         max: Option<u64>,
+        deadline: Instant,
     ) -> Result<Option<Vec<u8>>> {
         let (win, prop) = (self.window, self.atoms.SAKLASAK_DATA);
-        let deadline = Instant::now() + READ_TIMEOUT;
         self.conn.delete_property(win, prop)?;
         self.conn
             .convert_selection(win, self.atoms.CLIPBOARD, target, prop, time)?;
@@ -233,7 +234,7 @@ impl X11 {
         // the first chunk; each new value is one chunk; empty means done.
         let mut data = Vec::new();
         loop {
-            self.wait_for(Instant::now() + READ_TIMEOUT, |e| {
+            self.wait_for(deadline, |e| {
                 matches!(e, XEvent::PropertyNotify(p)
                     if p.window == win && p.atom == prop && p.state == Property::NEW_VALUE)
             })?;
@@ -251,10 +252,13 @@ impl X11 {
         }
     }
 
-    /// Read the content another client just put on the clipboard.
+    /// Read the content another client just put on the clipboard. The whole
+    /// capture gets READ_TIMEOUT, as on Wayland: the daemon answers no
+    /// command meanwhile, so a slow owner must not hold it for longer.
     fn capture(&mut self, time: Timestamp, policy: &Policy) -> Result<Event> {
+        let deadline = Instant::now() + READ_TIMEOUT;
         let targets = self
-            .convert(self.atoms.TARGETS, time, Some(64 * 1024))?
+            .convert(self.atoms.TARGETS, time, Some(64 * 1024), deadline)?
             .unwrap_or_default();
         let mut types = Vec::new();
         for chunk in targets.as_chunks::<4>().0 {
@@ -262,7 +266,7 @@ impl X11 {
         }
         capture(&types, policy, |name, max| {
             let atom = self.atom(name)?;
-            self.convert(atom, time, max)
+            self.convert(atom, time, max, deadline)
         })
     }
 
@@ -660,6 +664,101 @@ mod tests {
                 "the abandoned paste was kept",
             );
         }
+    }
+
+    /// An owner sending its content slowly, chunk after chunk, gets one
+    /// deadline for all of it: the daemon answers no command meanwhile.
+    #[test]
+    fn a_slow_transfer_in_gives_up_at_one_deadline() {
+        let Some(x) = Xvfb::start() else { return };
+        let mut ours = X11::connect_to(Some(&x.1)).unwrap();
+
+        // The owner: INCR, then a 1000-byte chunk a second, ten in all.
+        let (ready, owner_ready) = std::sync::mpsc::channel();
+        let display = x.1.clone();
+        std::thread::spawn(move || -> Result<()> {
+            let (conn, screen) = x11rb::connect(Some(&display))?;
+            let atom = |name: &str| -> Result<Atom> {
+                Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+            };
+            let (clipboard, incr) = (atom("CLIPBOARD")?, atom("INCR")?);
+            let window = conn.generate_id()?;
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                conn.setup().roots[screen].root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )?;
+            conn.set_selection_owner(window, clipboard, CURRENT_TIME)?;
+            conn.sync()?;
+            ready.send(()).unwrap();
+            let mut sent = 0;
+            loop {
+                match conn.wait_for_event()? {
+                    XEvent::SelectionRequest(req) => {
+                        conn.change_window_attributes(
+                            req.requestor,
+                            &ChangeWindowAttributesAux::new()
+                                .event_mask(EventMask::PROPERTY_CHANGE),
+                        )?;
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            req.property,
+                            incr,
+                            &[10_000],
+                        )?;
+                        let notify = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: req.time,
+                            requestor: req.requestor,
+                            selection: req.selection,
+                            target: req.target,
+                            property: req.property,
+                        };
+                        conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
+                        conn.flush()?;
+                    }
+                    XEvent::PropertyNotify(p) if p.state == Property::DELETE && sent <= 10 => {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let chunk = if sent < 10 {
+                            vec![b'x'; 1000]
+                        } else {
+                            Vec::new()
+                        };
+                        conn.change_property8(
+                            PropMode::REPLACE,
+                            p.window,
+                            p.atom,
+                            AtomEnum::STRING,
+                            &chunk,
+                        )?;
+                        conn.flush()?;
+                        sent += 1;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        owner_ready.recv().unwrap();
+
+        let started = Instant::now();
+        let utf8 = ours.atoms.UTF8_STRING;
+        let read = ours.convert(utf8, CURRENT_TIME, None, Instant::now() + READ_TIMEOUT);
+        let took = started.elapsed();
+        assert!(read.is_err(), "the slow transfer was read in full");
+        assert!(
+            took < READ_TIMEOUT + Duration::from_millis(500),
+            "gave up after {took:?}"
+        );
     }
 
     /// Clearing must leave alone a selection another client took after us,

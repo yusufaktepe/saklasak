@@ -107,6 +107,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   asking, kept a copy of the entry in the daemon's memory until another
   large paste came along, if ever. The transfer now ends when the app's
   window goes away.
+- X11: an app sending a copy slowly, a piece every few seconds, kept the
+  daemon from answering commands (`saklasak status` timed out) for as long
+  as it went on: each piece had 3 seconds again. A capture now has 3
+  seconds in all, as on Wayland; a copy that takes longer is skipped.
 - `saklasak search -i` missed matches between letters whose lowercase
   forms differ: Greek final ς and σ (`ΛΟΓΟΣ` in `ΛΟΓΟΣΤΗΣ`), ß and "ss"
   (`STRASSE` in `Straße`), Turkish dotted and dotless i (`ışık` in
