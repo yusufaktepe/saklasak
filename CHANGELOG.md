@@ -55,6 +55,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `fzf-saklasak` emptied the file when the entry could not be read, such
   as one pruned from the history while the menu was open. The text is
   now read first, and the file written only once it was.
+- `rofi-saklasak` could not back up a history named with more than 44
+  characters: the date it adds made the backup's name longer than the
+  64 characters saklasak allows. The name is now shortened to leave room.
 - `saklasak delete-history` without `--force` could delete a favourite:
   it checked for favourites before waiting for the database, so an entry
   marked as a favourite meanwhile was deleted with the history. The check

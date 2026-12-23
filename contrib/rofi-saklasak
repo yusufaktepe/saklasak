@@ -521,10 +521,12 @@ toggle_capture() {
 }
 
 # Copy the history to NAME_DATE. A backup of a backup gets a new date
-# instead of a second one.
+# instead of a second one. NAME is cut to 44 characters, leaving room for
+# _DATE (20) within saklasak's 64-character limit on history names.
 backup_history() {
 	local base=$History date
 	[[ ${base#*_} =~ ^[1-9].*-[0-9]+$ ]] && base=${base%%_*}
+	base=${base:0:44}
 	printf -v date '%(%Y-%m-%d_%H-%M-%S)T' -1
 	try_saklasak backup-history "${base}_$date" && Status="Backed up to ${base}_$date"
 }
