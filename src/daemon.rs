@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +41,8 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     return_large_buffers();
     // Block the signals before any thread exists so all threads inherit it.
     let signals = signal_fd()?;
-    refuse_if_running(&paths.socket)?;
+    // Held until the daemon exits, after its socket is removed.
+    let _lock = refuse_if_running(&paths.socket)?;
     let store = Store::open(paths)?;
     // Housekeeping that can wait for the next start: another program
     // holding the database, such as a long `saklasak compact`, must not keep
@@ -257,9 +258,16 @@ impl Daemon {
     }
 }
 
-/// Refuse to start if another daemon answers on the socket, before doing
-/// any work: two daemons would clean up and capture for the same data.
-fn refuse_if_running(path: &Path) -> Result<()> {
+/// Refuse to start if another daemon runs for the socket, before doing any
+/// work: two daemons would clean up and capture for the same data.
+///
+/// The lock returned, on a file next to the socket, is held while the daemon
+/// runs, so that only one daemon at a time removes, binds and finally
+/// removes the socket: two starting together could otherwise both take a
+/// stale socket for theirs to replace, one removing the other's. The system
+/// releases it however the daemon ends. The file is never removed: a daemon
+/// starting meanwhile could lock the old one while another locks a new one.
+fn refuse_if_running(path: &Path) -> Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -267,11 +275,56 @@ fn refuse_if_running(path: &Path) -> Result<()> {
             .create(dir)?;
         check_socket_dir(dir)?;
     }
-    check_socket_free(path)
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = open_lock(Path::new(&lock_path))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("another saklasak daemon is already running")
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(e)
+                .with_context(|| format!("cannot lock {}", Path::new(&lock_path).display()));
+        }
+    }
+    // A daemon of an older version takes no lock.
+    check_socket_free(path)?;
+    Ok(lock)
+}
+
+/// Open the daemon's lock file, creating it if need be. Only a regular file
+/// of ours will do: opening a FIFO would wait for a reader, a symlink would
+/// lock a file elsewhere, and another user's file, possible in a shared
+/// directory such as `/tmp`, would let them keep the daemon from starting.
+fn open_lock(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let not_ours = || anyhow::anyhow!("{} is not a lock file of ours", path.display());
+    let lock = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(lock) => lock,
+        // A symlink, or a FIFO with no reader.
+        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) => {
+            return Err(not_ours());
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot open {}", path.display())),
+    };
+    let meta = lock.metadata()?;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } {
+        return Err(not_ours());
+    }
+    Ok(lock)
 }
 
 /// Bind the IPC socket, refusing to start if another daemon answers on it:
-/// one may have started since [`refuse_if_running`].
+/// one of an older version, which takes no lock, may have started since
+/// [`refuse_if_running`].
 fn bind(path: &Path) -> Result<UnixListener> {
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
@@ -414,6 +467,67 @@ mod tests {
             .unwrap();
         let mut buf = [0; 16];
         assert_eq!(datagram.recv(&mut buf).unwrap(), 10);
+    }
+
+    #[test]
+    fn one_daemon_at_a_time_recovers_a_stale_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saklasak.sock");
+        drop(UnixListener::bind(&path).unwrap());
+
+        // The second to start is refused while the first replaces the
+        // stale socket, instead of removing the one the first binds.
+        let lock = refuse_if_running(&path).unwrap();
+        let err = refuse_if_running(&path).unwrap_err().to_string();
+        assert!(err.contains("already running"), "{err}");
+        let _listener = bind(&path).unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+
+        // Released when the first exits, even without its socket removed.
+        drop(_listener);
+        drop(lock);
+        refuse_if_running(&path).unwrap();
+    }
+
+    #[test]
+    fn only_a_regular_file_of_ours_serves_as_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = |name: &str| {
+            let path = dir.path().join(name);
+            let mut lock = path.as_os_str().to_owned();
+            lock.push(".lock");
+            (path, std::path::PathBuf::from(lock))
+        };
+
+        // A FIFO with no reader is refused at once rather than waited on.
+        let (path, lock) = paths("fifo.sock");
+        let c = std::ffi::CString::new(lock.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: c is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(refuse_if_running(&path).map(drop)).unwrap());
+        let err = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("waited on the FIFO")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not a lock file of ours"), "{err}");
+
+        // A symlink is not followed, even to a file of ours.
+        let (path, lock) = paths("link.sock");
+        let target = dir.path().join("target");
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+        let err = refuse_if_running(&path).unwrap_err().to_string();
+        assert!(err.contains("is not a lock file of ours"), "{err}");
+
+        // A dangling one creates nothing where it points.
+        let (path, lock) = paths("dangling.sock");
+        let nowhere = dir.path().join("nowhere");
+        std::os::unix::fs::symlink(&nowhere, &lock).unwrap();
+        let err = refuse_if_running(&path).unwrap_err().to_string();
+        assert!(err.contains("is not a lock file of ours"), "{err}");
+        assert!(!nowhere.exists());
     }
 
     #[test]

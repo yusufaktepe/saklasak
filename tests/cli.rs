@@ -731,6 +731,53 @@ fn daemon_keeps_another_kind_of_socket_at_its_path() {
 }
 
 #[test]
+fn a_second_daemon_is_refused_while_the_first_starts() {
+    // An X server that accepts connections and never answers: the first
+    // daemon waits there, before it has a socket.
+    let (listener, display) = (6100..6400)
+        .find_map(|port| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .ok()
+                .map(|l| (l, format!("127.0.0.1:{}", port - 6000)))
+        })
+        .expect("a free port for the fake X server");
+    let env = Env::with_vars(vec![("DISPLAY".into(), display)]);
+    let daemon = || {
+        env.command(BIN)
+            .arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut first = daemon();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut second = daemon();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(3) {
+            second.kill().unwrap();
+            second.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    first.kill().unwrap();
+    first.wait().unwrap();
+    drop(listener);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut second.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(
+        status.is_some_and(|s| !s.success()),
+        "still running: {stderr}"
+    );
+    assert!(stderr.contains("already running"), "{stderr}");
+}
+
+#[test]
 fn previews_show_every_cut_and_nul() {
     let env = Env::new();
     let preview = |args: &[&str]| -> String {

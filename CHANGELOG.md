@@ -27,6 +27,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   removed whatever had taken its path since: after its socket was deleted
   and a second daemon started, the first one exiting left the second
   running with no way to reach or stop it.
+- Two daemons started at once, with a socket left by a daemon that had
+  crashed, could both run, capturing into the same history with one of
+  them out of reach of every command: each took the old socket for its
+  own to replace, the second removing the one the first had just made.
+  The daemon now holds a lock while it runs, on `saklasak.sock.lock` next
+  to its socket, and a second one refuses to start at once, where before
+  it was refused only once ready to listen, after its startup cleanup.
 - Editing an entry in `rofi-saklasak` or `fzf-saklasak` no longer changes
   what was not edited: the entry lost its final newlines and any NUL
   characters, and an edit that only added or removed final newlines was
