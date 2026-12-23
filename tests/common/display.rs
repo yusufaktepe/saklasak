@@ -211,24 +211,36 @@ impl Sway {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut socket = None;
+        // Made before waiting, so that a sway which never gets ready is
+        // stopped on drop when the wait fails the test.
+        let mut sway = Self {
+            child,
+            socket: String::new(),
+            runtime,
+        };
         wait_until("sway to start", || {
-            socket = std::fs::read_dir(runtime.path())
+            let found = std::fs::read_dir(sway.runtime.path())
                 .unwrap()
                 .filter_map(|e| e.ok()?.file_name().into_string().ok())
                 .find(|n| n.starts_with("wayland-") && !n.ends_with(".lock"));
-            socket.is_some()
+            found.map(|n| sway.socket = n).is_some()
         });
-        Self {
-            child,
-            socket: socket.unwrap(),
-            runtime,
-        }
+        sway
     }
 
     /// Whether the compositor offers a global named `interface`.
+    ///
+    /// Asked on a thread of its own: a sway stuck in starting up after making
+    /// its socket never answers, and then fails the test, stopped on drop,
+    /// instead of hanging it.
     pub fn has_global(&self, interface: &str) -> bool {
-        super::secret::wayland_globals(&self.socket_path())
+        let socket = self.socket_path();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(super::secret::wayland_globals(&socket));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("sway did not answer within 10 seconds")
             .iter()
             .any(|g| g == interface)
     }
