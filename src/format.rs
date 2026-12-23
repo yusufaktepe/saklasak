@@ -15,6 +15,17 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Format a byte count exactly, as [`parse_size`] reads it back: in the
+/// largest binary unit that divides it, such as `64M`, `2K` or `1537`.
+pub fn format_size_exact(bytes: u64) -> String {
+    for (unit, shift) in [('G', 30), ('M', 20), ('K', 10)] {
+        if bytes != 0 && bytes.is_multiple_of(1 << shift) {
+            return format!("{}{unit}", bytes >> shift);
+        }
+    }
+    bytes.to_string()
+}
+
 /// Parse a size such as `4096`, `512K`, `10M`, `1G` (binary units; a
 /// trailing `B` or `iB` is accepted). Returns `None` on malformed input.
 pub fn parse_size(input: &str) -> Option<u64> {
@@ -120,6 +131,21 @@ fn preview(text: &str, max_chars: Option<u64>, oneline: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_sizes_read_back_unchanged() {
+        for (bytes, shown) in [
+            (64 << 20, "64M"),
+            (2048, "2K"),
+            (1537, "1537"),
+            (1 << 30, "1G"),
+            (3 << 29, "1536M"),
+            (1, "1"),
+        ] {
+            assert_eq!(format_size_exact(bytes), shown);
+            assert_eq!(parse_size(shown), Some(bytes));
+        }
+    }
 
     #[test]
     fn sizes() {

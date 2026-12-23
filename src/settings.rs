@@ -7,7 +7,7 @@
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::format::{format_size, parse_size};
+use crate::format::{format_size_exact, parse_size};
 
 /// The value type a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,12 +172,13 @@ pub fn normalize(d: &Def, input: &str) -> Result<String> {
     Ok(value)
 }
 
-/// The current value of a setting, formatted for display.
+/// The current value of a setting, formatted for display in a form [`set`]
+/// takes back unchanged, so that a script can save and restore it.
 pub fn display(conn: &Connection, d: &Def) -> Result<String> {
     let raw = get_raw(conn, d.name)?.and_then(|r| normalize(d, &r).ok());
     let value = raw.unwrap_or_else(|| d.default.to_string());
     Ok(match (d.kind, parse_size(&value)) {
-        (Kind::SizeOrOff, Some(n)) => format_size(n),
+        (Kind::SizeOrOff, Some(n)) => format_size_exact(n),
         _ => value,
     })
 }
@@ -244,7 +245,34 @@ mod tests {
         assert_eq!(s.max_entry_size, Some(2 * 1024 * 1024));
         assert_eq!(
             display(&conn, def("max-entry-size").unwrap()).unwrap(),
-            "2.0 MiB"
+            "2M"
+        );
+    }
+
+    /// Every setting shown goes back in unchanged, as a script saving and
+    /// restoring settings needs.
+    #[test]
+    fn displayed_values_set_back_unchanged() {
+        let conn = db::open_in_memory().unwrap();
+        let size = def("max-entry-size").unwrap();
+        for input in ["2K", "1537", "1G", "off", "100000"] {
+            set(&conn, size, input).unwrap();
+            let before = get_raw(&conn, size.name).unwrap();
+            let shown = display(&conn, size).unwrap();
+            set(&conn, size, &shown).unwrap();
+            assert_eq!(
+                get_raw(&conn, size.name).unwrap(),
+                before,
+                "{input} → {shown}"
+            );
+        }
+        // The default, never set.
+        let fresh = db::open_in_memory().unwrap();
+        let shown = display(&fresh, size).unwrap();
+        set(&fresh, size, &shown).unwrap();
+        assert_eq!(
+            Settings::load(&fresh).unwrap().max_entry_size,
+            Some(DEFAULT_MAX_ENTRY_SIZE)
         );
     }
 

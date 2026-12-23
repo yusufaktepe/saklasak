@@ -165,6 +165,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A file named by mistake as the data directory (`SAKLASAK_DATA_DIR`)
   lost group and other access before the command failed. It is now left
   alone, with an error that the path is not a directory.
+- `saklasak max-entry-size` and `settings` showed the size rounded and in
+  a form the setting does not take: the default as `64.0 MiB`, refused
+  when given back, and 1537 bytes as `2 KiB`, which set back silently
+  became 2048. Sizes are now shown exactly as they are set, such as `64M`,
+  `2K` or `1537`, so a script can save and restore them.
 - Wayland: a copy offering a password manager's hint gave the daemon 3
   seconds to read the hint and 3 more for the content, so a slow app
   could keep it from answering commands for 6 seconds. A capture now has

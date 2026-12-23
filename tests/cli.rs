@@ -613,12 +613,15 @@ fn settings() {
     assert_eq!(
         env.ok(&["settings"]),
         "history-limit    500\npreview-length   160\nimages-support   on\n\
-         ignore-trailing  off\nmax-entry-size   64.0 MiB\nset-primary      off\n"
+         ignore-trailing  off\nmax-entry-size   64M\nset-primary      off\n"
     );
     env.ok(&["history-limit", "25"]);
     assert_eq!(env.ok(&["history-limit"]), "25\n");
     env.ok(&["max-entry-size", "2k"]);
-    assert_eq!(env.ok(&["max-entry-size"]), "2 KiB\n");
+    assert_eq!(env.ok(&["max-entry-size"]), "2K\n");
+    // Shown exactly, so it can be set back unchanged.
+    env.ok(&["max-entry-size", "1537"]);
+    assert_eq!(env.ok(&["max-entry-size"]), "1537\n");
     for (name, bad) in [
         ("history-limit", "0"),
         ("history-limit", "off"),
