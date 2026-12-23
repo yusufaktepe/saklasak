@@ -88,6 +88,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   entries' total size in memory. It now checks the merged size, and
   refuses image entries, before loading any content, and builds the
   result one entry at a time.
+- `saklasak merge` stored its result in whichever history was active
+  when it finished: with a `switch-history` made while it ran, the
+  entries came from one history and the merge went into another, and the
+  clipboard was refreshed from the history then active, replacing a copy
+  made while capture was paused. It now goes into the history the
+  entries were found in, and leaves the clipboard alone if another
+  history has become active.
 - `saklasak fav` and `unfav` with an ID or position that does not
   resolve no longer change the entries named before it: like `delete`,
   they now change nothing unless every argument resolves.

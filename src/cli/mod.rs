@@ -212,13 +212,19 @@ impl Ctx {
         Ok(self.store.settings()?.max_entry_size)
     }
 
-    /// Validate and store new content at the top of the active history,
-    /// publish it and print its ID.
-    fn store_new(&self, clip: Clip) -> Result<()> {
-        let h = self.active()?;
+    /// Validate and store new content at the top of history `h`, publish it
+    /// and print its ID. `h` comes from the caller, which may have used it
+    /// already, as merge does to find its entries: read again here, the
+    /// active history could be another one by now.
+    fn store_new(&self, h: &History, clip: Clip) -> Result<()> {
         let clip = store::prepare(clip, &self.store.settings()?, false)?;
-        let Stored { id, .. } = self.store.add(&h, &clip)?;
-        self.sync(false)?;
+        let Stored { id, .. } = self.store.add(h, &clip)?;
+        // Stored elsewhere if another history became active meanwhile:
+        // publishing that one's newest entry could replace a copy capture
+        // did not record, while paused.
+        if h.id == self.active()?.id {
+            self.sync(false)?;
+        }
         outln!("{id}")?;
         Ok(())
     }
@@ -334,25 +340,26 @@ impl Ctx {
     fn add(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, "add [TEXT]")?;
-        self.store_new(Clip::Text(text_input(&args, 0, self.max_size()?)?))
+        let clip = Clip::Text(text_input(&args, 0, self.max_size()?)?);
+        self.store_new(&self.active()?, clip)
     }
 
     /// `saklasak < input`: store text, or an image if the input is one.
     fn add_piped(&self) -> Result<()> {
         let data = read_stdin(self.max_size()?)?;
-        match String::from_utf8(data) {
-            Ok(text) => self.store_new(Clip::Text(text)),
-            Err(e) => self.store_new(
-                store::image_clip(e.into_bytes())
-                    .context("input is neither UTF-8 text nor a supported image")?,
-            ),
-        }
+        let clip = match String::from_utf8(data) {
+            Ok(text) => Clip::Text(text),
+            Err(e) => store::image_clip(e.into_bytes())
+                .context("input is neither UTF-8 text nor a supported image")?,
+        };
+        self.store_new(&self.active()?, clip)
     }
 
     fn add_image(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, "add-image [FILE|-]")?;
-        self.store_new(store::image_clip(file_input(&args, 0, self.max_size()?)?)?)
+        let clip = store::image_clip(file_input(&args, 0, self.max_size()?)?)?;
+        self.store_new(&self.active()?, clip)
     }
 
     fn replace(&self, p: &mut lexopt::Parser, kind: Kind) -> Result<()> {
@@ -401,7 +408,8 @@ impl Ctx {
             return Err(Rejected::TooLarge.into());
         }
         // Build the result one entry at a time. store_new checks it again,
-        // in case an entry changed meanwhile.
+        // in case an entry changed meanwhile, and stores it where the
+        // entries were found, even if another history became active.
         let mut text = String::new();
         let _ = text.try_reserve(usize::try_from(size).unwrap_or(usize::MAX));
         for (i, (id, arg)) in ids.iter().zip(&args.positional).enumerate() {
@@ -413,7 +421,7 @@ impl Ctx {
                 Clip::Image { .. } => return Err(image(arg)),
             }
         }
-        self.store_new(Clip::Text(text))
+        self.store_new(&h, Clip::Text(text))
     }
 
     fn favourite(&self, p: &mut lexopt::Parser, on: bool) -> Result<()> {
