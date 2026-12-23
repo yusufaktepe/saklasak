@@ -83,6 +83,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "UNIQUE constraint failed" when the name was taken meanwhile, and
   success when the history had been deleted. Both now fail with the
   usual messages.
+- `saklasak delete-history` could undo a `switch-history` made while it
+  waited for the database, making the default history active instead.
+  When a switch went to the history being deleted, the clipboard kept
+  that history's entry. It now decides what becomes active under the
+  lock it deletes with.
 
 ## [v0.5.2] - 2026-12-20
 

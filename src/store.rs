@@ -396,8 +396,9 @@ impl Store {
     }
 
     /// Delete a history and its entries. Refuses the default history, and a
-    /// history with favourites unless `force` is set.
-    pub fn delete_history(&self, h: &History, force: bool) -> Result<()> {
+    /// history with favourites unless `force` is set. If `h` is the active
+    /// history, the default one becomes active; returns whether it did.
+    pub fn delete_history(&self, h: &History, force: bool) -> Result<bool> {
         if h.name == DEFAULT_HISTORY {
             bail!("the default history cannot be deleted");
         }
@@ -410,10 +411,18 @@ impl Store {
                 h.name
             );
         }
+        // Decided under the lock too, and before the deletion, after which
+        // active_history no longer finds `h`: a switch made while this
+        // waited is neither undone nor left pointing at a deleted history.
+        let was_active = self.active_history()?.id == h.id;
+        if was_active {
+            self.set_active_history(&self.history(DEFAULT_HISTORY)?)?;
+        }
         let paths = self.delete_where("history_id = ?1", params![h.id])?;
         tx.execute("DELETE FROM histories WHERE id = ?1", [h.id])?;
         tx.commit()?;
-        self.release_images(&paths)
+        self.release_images(&paths)?;
+        Ok(was_active)
     }
 
     /// Copy every entry of `src` into a new history `dest`.
@@ -1679,6 +1688,46 @@ mod tests {
             "a history with a favourite was deleted without force"
         );
         assert!(marker.entry(e.id).unwrap().favourite);
+    }
+
+    /// A deletion waiting for the write lock while another process switches
+    /// histories must keep that switch, and take over only from the history
+    /// it deletes.
+    #[test]
+    fn delete_history_follows_a_switch_made_while_it_waits() {
+        let (_dir, open) = shared_store();
+        let switcher = open();
+        let default = switcher.active_history().unwrap();
+        let work = switcher.create_history("work").unwrap();
+        let next = switcher.create_history("next").unwrap();
+        let delete_waiting = |target: &History, run: &dyn Fn()| {
+            let tx = switcher.write_tx().unwrap();
+            let deleter = {
+                let open = open.clone();
+                let target = target.clone();
+                std::thread::spawn(move || open().delete_history(&target, false).unwrap())
+            };
+            let_it_wait();
+            run();
+            tx.commit().unwrap();
+            deleter.join().unwrap()
+        };
+
+        // Away from the history being deleted: the switch stays.
+        switcher.set_active_history(&work).unwrap();
+        let was_active = delete_waiting(&work, &|| switcher.set_active_history(&next).unwrap());
+        assert!(!was_active, "reported the history it deleted as active");
+        assert_eq!(switcher.active_history().unwrap(), next);
+
+        // To the history being deleted: the default one becomes active.
+        let work = switcher.create_history("work").unwrap();
+        let was_active = delete_waiting(&work, &|| switcher.set_active_history(&work).unwrap());
+        assert!(
+            was_active,
+            "did not report the history it deleted as active"
+        );
+        let stored = settings::get_raw(&switcher.conn, settings::ACTIVE_HISTORY).unwrap();
+        assert_eq!(stored, Some(default.id.to_string()));
     }
 
     /// A select whose entry moves up while another process stores a copy

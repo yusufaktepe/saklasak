@@ -533,16 +533,13 @@ impl Ctx {
     fn delete_history(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &["--force"], &[])?;
         args.expect(0, 1, "delete-history [--force] [NAME]")?;
-        let active = self.active()?;
         let h = match args.text(0)? {
             Some(name) => self.store.history(&name)?,
-            None => active.clone(),
+            None => self.active()?,
         };
-        self.store.delete_history(&h, args.has("--force"))?;
-        if h.id == active.id {
-            // Fall back to the default history and publish its newest entry.
+        if self.store.delete_history(&h, args.has("--force"))? {
+            // The default history became active: publish its newest entry.
             let default = self.store.history(store::DEFAULT_HISTORY)?;
-            self.store.set_active_history(&default)?;
             match self.store.top(&default)? {
                 Some(_) => self.sync(false)?,
                 None => drop(ipc::send(&self.paths.socket, Request::Clear)?),
