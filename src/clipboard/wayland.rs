@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use wayland_client::backend::{ObjectId, WaylandError};
@@ -221,14 +222,20 @@ impl Wayland {
         })
     }
 
-    /// Fetch one type of an offer through a pipe.
-    fn read(&self, offer: &dyn OfferOps, mime: &str, max: Option<u64>) -> Result<Option<Vec<u8>>> {
+    /// Fetch one type of an offer through a pipe, by `deadline`.
+    fn read(
+        &self,
+        offer: &dyn OfferOps,
+        mime: &str,
+        max: Option<u64>,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>> {
         let (reader, writer) = std::io::pipe()?;
         offer.receive(mime, writer.as_fd());
         self.queue.flush()?;
         // Close our copy of the write end so EOF arrives when the source is done.
         drop(writer);
-        read_pipe(reader, READ_TIMEOUT, max)
+        read_pipe(reader, deadline, max)
     }
 }
 
@@ -270,8 +277,11 @@ impl Backend for Wayland {
             Some(Pending::Cleared) => vec![Event::Emptied],
             Some(Pending::Offer(_, _)) if !policy.capture => vec![],
             Some(Pending::Offer(offer, types)) => {
+                // One deadline for the whole capture (a hint, then the
+                // content): the daemon answers no command meanwhile.
+                let deadline = Instant::now() + READ_TIMEOUT;
                 match capture(&types, policy, |mime, max| {
-                    self.read(offer.as_ref(), mime, max)
+                    self.read(offer.as_ref(), mime, max, deadline)
                 }) {
                     Ok(event) => vec![event],
                     Err(e) => {

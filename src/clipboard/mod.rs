@@ -240,14 +240,14 @@ pub fn capture(
     }
 }
 
-/// Read a pipe to EOF, giving up after `timeout` or past `max` bytes
-/// (`Ok(None)` when too large).
+/// Read a pipe to EOF, giving up at `deadline` or past `max` bytes
+/// (`Ok(None)` when too large). A capture passes one deadline to all its
+/// reads, so together they cannot hold the daemon longer.
 pub fn read_pipe(
     mut pipe: impl Read + AsFd,
-    timeout: Duration,
+    deadline: Instant,
     max: Option<u64>,
 ) -> Result<Option<Vec<u8>>> {
-    let deadline = Instant::now() + timeout;
     let mut data = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -333,6 +333,32 @@ pub fn write_pipe(fd: std::os::fd::OwnedFd, data: &[u8], timeout: Duration) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads given one deadline share it: a second read gets only what the
+    /// first left, as a capture's reads must.
+    #[test]
+    fn reads_share_one_deadline() {
+        let slow_pipe = || {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(600));
+                let _ = std::io::Write::write_all(&mut writer, b"done");
+            });
+            reader
+        };
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(1);
+        assert_eq!(
+            read_pipe(slow_pipe(), deadline, None).unwrap().as_deref(),
+            Some(&b"done"[..])
+        );
+        assert!(
+            read_pipe(slow_pipe(), deadline, None).is_err(),
+            "the second read had a deadline of its own"
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1300), "gave up after {took:?}");
+    }
 
     fn types(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
