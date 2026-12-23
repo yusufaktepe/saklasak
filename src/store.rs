@@ -1113,14 +1113,20 @@ impl Store {
         Ok(stored)
     }
 
-    /// Prune every history to the current `history-limit`.
-    pub fn enforce_limit(&self) -> Result<()> {
+    /// Set `history-limit` to `value` and prune every history to it, in one
+    /// transaction, as with `ignore-trailing`: pruning with a limit read
+    /// apart from it could follow a value another command has replaced
+    /// since, deleting entries the limit now in place would keep.
+    pub fn set_history_limit(&self, value: &str) -> Result<()> {
+        let tx = self.write_tx()?;
+        settings::set(&self.conn, settings::def("history-limit").unwrap(), value)?;
         let limit = self.settings()?.history_limit;
+        let mut pruned = Vec::new();
         for h in self.list_histories()? {
-            let pruned = self.prune(&h, limit)?;
-            self.release_images(&pruned)?;
+            pruned.extend(self.prune(&h, limit)?);
         }
-        Ok(())
+        tx.commit()?;
+        self.release_images(&pruned)
     }
 
     /// Set `ignore-trailing` to `value` and recompute text hashes for it, in
@@ -1432,6 +1438,32 @@ mod tests {
         let c = add_text(&s, &h, "c");
         assert_eq!(ids(&s, &h), vec![c.id, b.id, fav.id]);
         assert!(s.entry(a.id).is_err());
+    }
+
+    #[test]
+    fn setting_the_limit_prunes_every_history() {
+        let s = store();
+        let (default, work) = (
+            s.active_history().unwrap(),
+            s.create_history("work").unwrap(),
+        );
+        for h in [&default, &work] {
+            for t in ["a", "b", "c"] {
+                add_text(&s, h, t);
+            }
+        }
+        let fav = add_text(&s, &work, "keep");
+        s.set_favourites(&[fav.id], true).unwrap();
+        add_text(&s, &work, "d");
+
+        s.set_history_limit("1").unwrap();
+        assert_eq!(s.settings().unwrap().history_limit, 1);
+        assert_eq!(s.count(&default).unwrap(), 1);
+        // The newest ordinary entry, and the favourite beyond the limit.
+        assert_eq!(s.count(&work).unwrap(), 2);
+        assert!(s.entry(fav.id).is_ok());
+        assert!(s.set_history_limit("0").is_err());
+        assert_eq!(s.settings().unwrap().history_limit, 1);
     }
 
     #[test]

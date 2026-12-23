@@ -109,6 +109,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the old value, so later copies of the same text were stored again.
   The setting and the recomputed checks now change together, and each
   copy reads the setting as it is stored.
+- `saklasak history-limit` stored the new limit, then read it again and
+  pruned each history in steps of their own: with another limit change
+  and new entries in between, it could prune with a limit already
+  replaced and delete entries the limit in place would keep. Storing the
+  limit and pruning now happen together.
 - `saklasak select` while a copy was being stored could give the selected
   entry and the new copy the same position, so either could end up on
   top and in the clipboard. Moving an entry up now waits for the copy.

@@ -608,12 +608,8 @@ impl Ctx {
             Some(value) if def.name == "ignore-trailing" => {
                 self.store.set_ignore_trailing(&value)?
             }
-            Some(value) => {
-                settings::set(&self.store.conn, def, &value)?;
-                if def.name == "history-limit" {
-                    self.store.enforce_limit()?;
-                }
-            }
+            Some(value) if def.name == "history-limit" => self.store.set_history_limit(&value)?,
+            Some(value) => settings::set(&self.store.conn, def, &value)?,
         }
         Ok(())
     }
