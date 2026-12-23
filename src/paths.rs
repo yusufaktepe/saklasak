@@ -7,7 +7,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// Resolved locations of the database, image directory and IPC socket.
 #[derive(Debug, Clone)]
@@ -72,7 +72,13 @@ fn make_private_dir(dir: &std::path::Path) -> Result<()> {
         }
         Err(_) => {}
     }
-    let mode = std::fs::metadata(dir)?.permissions().mode();
+    // Whatever else is there, such as a file named by mistake in
+    // SAKLASAK_DATA_DIR, is not ours to change. A symlink to a directory is.
+    let meta = std::fs::metadata(dir)?;
+    if !meta.is_dir() {
+        bail!("{} is not a directory", dir.display());
+    }
+    let mode = meta.permissions().mode();
     if mode & 0o077 != 0 {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))
             .with_context(|| format!("cannot restrict access to {}", dir.display()))?;

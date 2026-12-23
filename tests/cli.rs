@@ -763,6 +763,26 @@ fn data_directory_is_private() {
 }
 
 #[test]
+fn a_file_given_as_data_directory_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let file = env.dir.path().join("notes.txt");
+    std::fs::write(&file, "keep me").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = env
+        .command(common::BIN)
+        .args(["history-size"])
+        .env("SAKLASAK_DATA_DIR", &file)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("is not a directory"), "{stderr}");
+}
+
+#[test]
 fn daemon_refuses_a_socket_directory_others_can_write() {
     use std::os::unix::fs::PermissionsExt;
     let env = Env::new();

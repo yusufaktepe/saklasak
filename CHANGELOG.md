@@ -152,6 +152,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and failed where it could not be made: a package build generating
   completion files, or storage failing while the daemon had to be
   stopped. They no longer touch it.
+- A file named by mistake as the data directory (`SAKLASAK_DATA_DIR`)
+  lost group and other access before the command failed. It is now left
+  alone, with an error that the path is not a directory.
 - Wayland: a copy offering a password manager's hint gave the daemon 3
   seconds to read the hint and 3 more for the content, so a slow app
   could keep it from answering commands for 6 seconds. A capture now has
