@@ -599,42 +599,67 @@ mod tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
 
-    /// A private Xvfb server, killed on drop; `None` without Xvfb.
+    /// A private Xvfb server, stopped on drop; `None` without Xvfb installed.
     struct Xvfb(Child, String);
 
     impl Xvfb {
         fn start() -> Option<Self> {
-            // Clear of the integration tests' numbers (200 to 599 and up),
-            // and distinct for each test: they run in parallel.
-            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(700);
-            let n = std::iter::from_fn(|| {
-                Some(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-            })
-            .take_while(|&n| n < 1000)
-            .find(|n| {
-                !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
-                    && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists()
-            })?;
-            let display = format!(":{n}");
-            let child = Command::new("Xvfb")
-                .args([&display, "-nolisten", "tcp"])
-                .stdout(Stdio::null())
+            // Xvfb picks a free display itself and prints its number once
+            // ready for clients, so tests running in parallel never share one.
+            let mut child = match Command::new("Xvfb")
+                .args(["-displayfd", "1", "-nolisten", "tcp"])
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
-                .ok()?;
-            let socket = format!("/tmp/.X11-unix/X{n}");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !std::path::Path::new(&socket).exists() {
-                assert!(Instant::now() < deadline, "Xvfb did not start");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            {
+                Ok(child) => child,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(e) => panic!("cannot run Xvfb: {e}"),
+            };
+            let n = {
+                // Read on a thread of its own, so an Xvfb stuck before it is ready
+                // fails the test instead of hanging it.
+                let stdout = child.stdout.take().unwrap();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut n = String::new();
+                    let _ =
+                        std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut n);
+                    let _ = tx.send(n);
+                });
+                match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                    Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
+                    // Stopped however it failed: output ended is not always exited.
+                    result => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        match result {
+                            Ok(_) => panic!("Xvfb did not start"),
+                            Err(_) => panic!("Xvfb did not start within 10 seconds"),
+                        }
+                    }
+                }
+            };
+            let display = format!(":{n}");
             Some(Self(child, display))
         }
     }
 
     impl Drop for Xvfb {
+        /// Stop Xvfb with SIGTERM: killed, it leaves its socket and lock file.
+        /// One that does not end within 2 seconds is killed anyway, so a stuck
+        /// server fails no test by hanging it.
         fn drop(&mut self) {
-            let _ = self.0.kill();
+            // SAFETY: kill has no memory-safety preconditions.
+            unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while matches!(self.0.try_wait(), Ok(None)) {
+                if std::time::Instant::now() > deadline {
+                    let _ = self.0.kill();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             let _ = self.0.wait();
         }
     }

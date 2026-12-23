@@ -4,7 +4,6 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use tempfile::TempDir;
 
@@ -77,42 +76,67 @@ pub struct Xvfb {
 
 impl Xvfb {
     pub fn start() -> Self {
-        // Pick a display number unlikely to collide with other tests.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let base = 200 + std::process::id() % 400;
-        let n = loop {
-            let n = base + NEXT.fetch_add(1, Ordering::Relaxed);
-            if !PathBuf::from(format!("/tmp/.X11-unix/X{n}")).exists()
-                && !PathBuf::from(format!("/tmp/.X{n}-lock")).exists()
-            {
-                break n;
-            }
-        };
-        let child = Command::new("Xvfb")
+        // Xvfb picks a free display itself and prints its number once ready
+        // for clients, so tests running in parallel never share one.
+        let mut child = Command::new("Xvfb")
             .args([
-                format!(":{n}").as_str(),
+                "-displayfd",
+                "1",
                 "-nolisten",
                 "tcp",
                 "-screen",
                 "0",
                 "640x480x24",
             ])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
-        wait_until("Xvfb to start", || socket.exists());
+        let n = {
+            // Read on a thread of its own, so an Xvfb stuck before it is ready
+            // fails the test instead of hanging it.
+            let stdout = child.stdout.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut n = String::new();
+                let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut n);
+                let _ = tx.send(n);
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
+                // Stopped however it failed: output ended is not always exited.
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    match result {
+                        Ok(_) => panic!("Xvfb did not start"),
+                        Err(_) => panic!("Xvfb did not start within 10 seconds"),
+                    }
+                }
+            }
+        };
         Self {
-            child,
             display: format!(":{n}"),
+            child,
         }
     }
 }
 
 impl Drop for Xvfb {
+    /// Stop Xvfb with SIGTERM: killed, it leaves its socket and lock file.
+    /// One that does not end within 2 seconds is killed anyway, so a stuck
+    /// server fails no test by hanging it.
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // SAFETY: kill has no memory-safety preconditions.
+        unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while matches!(self.child.try_wait(), Ok(None)) {
+            if std::time::Instant::now() > deadline {
+                let _ = self.child.kill();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let _ = self.child.wait();
     }
 }
