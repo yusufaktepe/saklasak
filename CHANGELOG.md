@@ -91,6 +91,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `saklasak backup-history` of a history deleted while it waited for the
   database created an empty backup and reported success. It now fails
   with "no history named".
+- X11: `saklasak empty`, or deleting the last entry, right after another
+  app copied could clear that app's new clipboard content, when the
+  daemon had yet to learn it no longer owned the clipboard. It now gives
+  up only a selection still its own.
 
 ## [v0.5.2] - 2026-12-20
 

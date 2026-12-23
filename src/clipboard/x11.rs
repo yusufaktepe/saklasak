@@ -87,7 +87,12 @@ pub struct X11 {
 
 impl X11 {
     pub fn connect() -> Result<Self> {
-        let (conn, screen) = x11rb::connect(None).context("cannot connect to the X display")?;
+        Self::connect_to(None)
+    }
+
+    /// Connect to `display`, or to `DISPLAY` when it is `None`.
+    fn connect_to(display: Option<&str>) -> Result<Self> {
+        let (conn, screen) = x11rb::connect(display).context("cannot connect to the X display")?;
         let root = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn)?.reply()?;
         let window = conn.generate_id()?;
@@ -521,13 +526,112 @@ impl Backend for X11 {
             (self.clipboard.take(), self.atoms.CLIPBOARD),
             (self.primary.take(), AtomEnum::PRIMARY.into()),
         ];
-        if held.iter().any(|(owned, _)| owned.is_some()) {
-            let time = self.server_time()?;
-            for (_, selection) in held.iter().filter(|(owned, _)| owned.is_some()) {
-                self.conn.set_selection_owner(NONE, *selection, time)?;
+        let mut sent = false;
+        for (owned, selection) in held {
+            // With the time we took it at, the server ignores the request if
+            // another client has taken the selection since, even before its
+            // SelectionClear reached us: a fresh time would clear that
+            // client's newer content.
+            if let Some(owned) = owned {
+                self.conn.set_selection_owner(NONE, selection, owned.time)?;
+                sent = true;
             }
+        }
+        if sent {
             self.conn.flush()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    /// A private Xvfb server, killed on drop; `None` without Xvfb.
+    struct Xvfb(Child, String);
+
+    impl Xvfb {
+        fn start() -> Option<Self> {
+            // Clear of the integration tests' numbers (200 to 599 and up).
+            let n = (700..1000).find(|n| {
+                !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+                    && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists()
+            })?;
+            let display = format!(":{n}");
+            let child = Command::new("Xvfb")
+                .args([&display, "-nolisten", "tcp"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let socket = format!("/tmp/.X11-unix/X{n}");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !std::path::Path::new(&socket).exists() {
+                assert!(Instant::now() < deadline, "Xvfb did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Some(Self(child, display))
+        }
+    }
+
+    impl Drop for Xvfb {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Clearing must leave alone a selection another client took after us,
+    /// even while its SelectionClear has yet to reach us.
+    #[test]
+    fn clear_spares_a_selection_taken_since() {
+        let Some(x) = Xvfb::start() else { return };
+        let mut ours = X11::connect_to(Some(&x.1)).unwrap();
+        ours.publish(&Clip::Text("ours".into()), true).unwrap();
+
+        // Another client takes both selections, later in server time.
+        let (other, screen) = x11rb::connect(Some(&x.1)).unwrap();
+        let window = other.generate_id().unwrap();
+        other
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                other.setup().roots[screen].root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let selections = [ours.atoms.CLIPBOARD, AtomEnum::PRIMARY.into()];
+        for selection in selections {
+            other
+                .set_selection_owner(window, selection, CURRENT_TIME)
+                .unwrap();
+        }
+        other.sync().unwrap();
+
+        // Without reading our events first, as when a request to clear
+        // arrives in the same wakeup.
+        ours.clear().unwrap();
+        ours.conn.sync().unwrap();
+        for selection in selections {
+            let owner = other
+                .get_selection_owner(selection)
+                .unwrap()
+                .reply()
+                .unwrap();
+            assert_eq!(
+                owner.owner, window,
+                "clear took the selection from its new owner"
+            );
+        }
     }
 }
