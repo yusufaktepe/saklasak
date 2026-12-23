@@ -19,6 +19,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the next copy. It reclaims up to 8 MiB per copy, so even a large
   cleanup never holds the daemon for long: the rest follows with the next
   copies, or at once with `saklasak compact`.
+- The daemon's startup cleanup and `saklasak compact` deleted entries,
+  favourites too, whose image file could not be checked for the moment,
+  as with the images folder unreadable or the home directory not yet
+  mounted, taking them for entries whose file was missing; the files
+  themselves went at the next cleanup. Only entries whose file is known
+  to be missing are deleted now. `saklasak get-path` likewise reports
+  such a file as unreadable, with the reason, rather than as missing.
 - `saklasak compact` said nothing when another program reading the
   database kept it from shrinking the files: it waited 5 seconds and
   exited as if done, the space still taken. It now says so, and to run

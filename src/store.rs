@@ -799,13 +799,21 @@ impl Store {
         let name =
             name.ok_or_else(|| anyhow!("entry {id} is text; only image entries have a file"))?;
         let path = std::path::absolute(self.images.path(&name))?;
-        if !path.exists() {
-            bail!(
+        // A file that cannot be checked is not called missing: compact,
+        // suggested for broken entries, would not help.
+        match path.try_exists() {
+            Ok(true) => Ok(path),
+            Ok(false) => bail!(
                 "the image file of entry {id} is missing ({}); saklasak compact removes broken entries",
                 path.display()
-            );
+            ),
+            Err(e) => Err(e).with_context(|| {
+                format!(
+                    "cannot check the image file of entry {id} ({})",
+                    path.display()
+                )
+            }),
         }
-        Ok(path)
     }
 
     /// The newest entry of `h`.
@@ -1235,7 +1243,13 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?
         };
         let mut rows = 0;
-        for name in paths.iter().filter(|p| !self.images.path(p).exists()) {
+        // Only when the file is known to be missing: one that cannot be
+        // checked for now, its directory unreadable or its disk away, may
+        // well be there, and the entry, perhaps a favourite, is kept.
+        for name in paths
+            .iter()
+            .filter(|p| matches!(self.images.path(p).try_exists(), Ok(false)))
+        {
             rows += self
                 .conn
                 .execute("DELETE FROM entries WHERE path = ?1", [name])?;
@@ -1812,6 +1826,54 @@ mod tests {
         assert_eq!(s.cleanup_orphans().unwrap(), (1, 1));
         assert!(s.entry(img.id).is_err());
         assert!(!tmp.exists(), "stale temporary file kept");
+    }
+
+    /// Make the file at `path` impossible to look up for anyone, root too,
+    /// as a file on an unreadable or unmounted disk is: a symlink to itself.
+    /// Returns the file's bytes, to put back.
+    fn unlookupable(path: &std::path::Path) -> Vec<u8> {
+        let data = std::fs::read(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(path, path).unwrap();
+        assert!(path.try_exists().is_err());
+        data
+    }
+
+    /// An image file that cannot be checked for now is not taken for
+    /// missing: its entry, a favourite here, is kept.
+    #[test]
+    fn cleanup_keeps_an_entry_whose_image_cannot_be_checked() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let img = s.add(&h, &image_clip(tiny_png()).unwrap()).unwrap();
+        s.set_favourites(&[img.id], true).unwrap();
+        let path = s.image_file(img.id).unwrap();
+
+        let data = unlookupable(&path);
+        assert_eq!(s.cleanup_orphans().unwrap(), (0, 0));
+        assert!(s.entry(img.id).is_ok(), "the favourite was deleted");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, data).unwrap();
+        assert!(matches!(s.content(img.id).unwrap(), Clip::Image { .. }));
+    }
+
+    /// An image file that cannot be checked is reported with the reason,
+    /// not as missing with advice to remove broken entries.
+    #[test]
+    fn image_file_tells_missing_from_unreadable() {
+        let s = store();
+        let h = s.active_history().unwrap();
+        let img = s.add(&h, &image_clip(tiny_png()).unwrap()).unwrap();
+        let path = s.image_file(img.id).unwrap();
+
+        unlookupable(&path);
+        let err = format!("{:#}", s.image_file(img.id).unwrap_err());
+        assert!(err.contains("cannot check"), "{err}");
+        assert!(!err.contains("compact"), "{err}");
+
+        std::fs::remove_file(&path).unwrap();
+        let err = format!("{:#}", s.image_file(img.id).unwrap_err());
+        assert!(err.contains("is missing"), "{err}");
     }
 
     /// A store on disk and a way to open more connections to it, as other
