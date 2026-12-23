@@ -191,10 +191,27 @@ impl Ctx {
         Ok(())
     }
 
+    /// Whether `h` is still the active history. A command that changed `h`
+    /// refreshes the clipboard only then: with another history made active
+    /// meanwhile, publishing that one's newest entry could replace a copy
+    /// capture did not record, while paused.
+    fn is_active(&self, h: &History) -> Result<bool> {
+        Ok(h.id == self.active()?.id)
+    }
+
+    /// Publish the newest entry after a change to `h`, if `h` is still the
+    /// active history (see [`Ctx::is_active`]).
+    fn sync_for(&self, h: &History, warn: bool) -> Result<()> {
+        if self.is_active(h)? {
+            self.sync(warn)?;
+        }
+        Ok(())
+    }
+
     /// Bring the clipboard in line after entries were removed from `h`:
     /// publish the new newest entry, or clear the clipboard if none is left.
     fn after_removal(&self, h: &History, top_before: Option<i64>) -> Result<()> {
-        if h.id != self.active()?.id {
+        if !self.is_active(h)? {
             return Ok(());
         }
         match self.store.top(h)? {
@@ -219,12 +236,7 @@ impl Ctx {
     fn store_new(&self, h: &History, clip: Clip) -> Result<()> {
         let clip = store::prepare(clip, &self.store.settings()?, false)?;
         let Stored { id, .. } = self.store.add(h, &clip)?;
-        // Stored elsewhere if another history became active meanwhile:
-        // publishing that one's newest entry could replace a copy capture
-        // did not record, while paused.
-        if h.id == self.active()?.id {
-            self.sync(false)?;
-        }
+        self.sync_for(h, false)?;
         outln!("{id}")?;
         Ok(())
     }
@@ -298,7 +310,7 @@ impl Ctx {
         let h = self.active()?;
         let id = self.resolve(&h, &args.positional[0])?;
         self.store.touch(id)?;
-        self.sync(true)
+        self.sync_for(&h, true)
     }
 
     fn get(&self, p: &mut lexopt::Parser) -> Result<()> {
@@ -380,7 +392,7 @@ impl Ctx {
         let clip = store::prepare(clip, &self.store.settings()?, true)?;
         let (stored, newest_changed) = self.store.replace(&h, id, &clip)?;
         if newest_changed {
-            self.sync(false)?;
+            self.sync_for(&h, false)?;
         }
         outln!("{}", stored.id)?;
         Ok(())
@@ -511,7 +523,7 @@ impl Ctx {
         let top_before = self.store.top(&h)?;
         let stored = self.store.copy_entry(id, &dest)?;
         if dest.id == h.id && self.store.top(&h)? != top_before {
-            self.sync(false)?;
+            self.sync_for(&h, false)?;
         }
         outln!("{}", stored.id)?;
         Ok(())

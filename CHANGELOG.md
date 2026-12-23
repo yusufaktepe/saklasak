@@ -95,6 +95,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   made while capture was paused. It now goes into the history the
   entries were found in, and leaves the clipboard alone if another
   history has become active.
+- `saklasak select`, `replace` and `backup-item` (within the active
+  history) refreshed the clipboard from whichever history was active when
+  they finished: after a `switch-history` made while they waited for the
+  database, a copy made meanwhile with capture paused was replaced by the
+  other history's newest entry. Like every command that changes a
+  history, they now refresh the clipboard only while it is still active.
 - `saklasak fav` and `unfav` with an ID or position that does not
   resolve no longer change the entries named before it: like `delete`,
   they now change nothing unless every argument resolves.
