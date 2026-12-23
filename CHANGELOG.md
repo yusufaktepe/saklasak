@@ -19,6 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the next copy. It reclaims up to 8 MiB per copy, so even a large
   cleanup never holds the daemon for long: the rest follows with the next
   copies, or at once with `saklasak compact`.
+- `saklasak compact` said nothing when another program reading the
+  database kept it from shrinking the files: it waited 5 seconds and
+  exited as if done, the space still taken. It now says so, and to run
+  it again once that program is done with the database.
 - `saklasak daemon` could remove a file or socket that was not its own.
   On starting, it removed whatever was at its socket path when nothing
   answered there, taking it for a socket left by a daemon that had

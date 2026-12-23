@@ -630,9 +630,15 @@ impl Ctx {
         Args::parse(p, &[], &[])?.expect(0, 0, "compact")?;
         let (files, rows) = self.store.cleanup_orphans()?;
         self.store.rebuild_previews()?;
-        crate::db::vacuum(&self.store.conn)?;
+        let shrunk = crate::db::vacuum(&self.store.conn)?;
         if files + rows > 0 {
             eprintln!("removed {files} unused image file(s) and {rows} broken entry(s)");
+        }
+        if !shrunk {
+            eprintln!(
+                "saklasak: the database is in use by another program, so its files \
+                 did not shrink; run saklasak compact again once that program is done"
+            );
         }
         Ok(())
     }

@@ -243,11 +243,16 @@ pub fn maybe_incremental_vacuum(conn: &Connection) -> Result<()> {
     }
 }
 
-/// Rebuild the whole database file (`saklasak compact`).
-pub fn vacuum(conn: &Connection) -> Result<()> {
+/// Rebuild the whole database file (`saklasak compact`). Returns whether
+/// the files shrank too: the rebuild goes to the write-ahead log first, and
+/// moving it into the database file waits for other connections' reads.
+/// When one still reads after the busy timeout, they shrink only at a later
+/// checkpoint that finds no reader, such as another compact.
+pub fn vacuum(conn: &Connection) -> Result<bool> {
     conn.execute_batch("VACUUM;")?;
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    Ok(())
+    // The first column is 1 when readers kept the checkpoint from finishing.
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
 }
 
 #[cfg(test)]
@@ -338,6 +343,27 @@ mod tests {
         other.execute_batch("COMMIT").unwrap();
         maybe_incremental_vacuum(&conn).unwrap();
         assert_eq!(free_pages(&conn), 0);
+    }
+
+    /// Another connection's read keeps compact from shrinking the files,
+    /// which it reports rather than passing over.
+    #[test]
+    fn vacuum_reports_a_checkpoint_kept_from_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let conn = open(&path).unwrap();
+        conn.busy_timeout(Duration::from_millis(100)).unwrap();
+        let other = open(&path).unwrap();
+        free_some_pages(&conn);
+        assert!(vacuum(&conn).unwrap());
+
+        free_some_pages(&conn);
+        other
+            .execute_batch("BEGIN; SELECT count(*) FROM meta;")
+            .unwrap();
+        assert!(!vacuum(&conn).unwrap(), "reported the files shrunk");
+        other.execute_batch("COMMIT").unwrap();
+        assert!(vacuum(&conn).unwrap());
     }
 
     #[test]
