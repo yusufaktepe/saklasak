@@ -118,6 +118,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - zsh completion offered a history name with a colon cut at it: for
   `project:2026` it offered `project`, so with Tab, `delete-history` could
   name another history. Names now complete whole.
+- fish completion took any word on the line for the command: after
+  `saklasak rename-history merge` it offered entries, as for `merge`. It
+  now looks only at the first word, as zsh completion does.
 - Wayland: a copy offering a password manager's hint gave the daemon 3
   seconds to read the hint and 3 more for the content, so a slow app
   could keep it from answering commands for 6 seconds. A capture now has

@@ -10,6 +10,25 @@ function __saklasak_histories
     saklasak list-histories --raw 2>/dev/null
 end
 
+# The command: always the first word after saklasak. A later argument that
+# happens to be a command name (a history called merge) is not one.
+function __saklasak_cmd
+    set -l tokens (commandline -opc)
+    set -q tokens[2]; and printf '%s\n' $tokens[2]
+end
+
+# True when the command is one of $argv.
+function __saklasak_is
+    set -l cmd (__saklasak_cmd)
+    test -n "$cmd"; and contains -- $cmd $argv
+end
+
+# True before the command is typed.
+function __saklasak_no_cmd
+    set -l tokens (commandline -opc)
+    not set -q tokens[2]
+end
+
 # Number of positional arguments typed after the command.
 function __saklasak_nargs
     set -l tokens (commandline -opc)
@@ -19,21 +38,15 @@ end
 
 # True when the command is $argv[1] and fewer than $argv[2] arguments follow.
 function __saklasak_at
-    __fish_seen_subcommand_from $argv[1]; or return 1
+    __saklasak_is $argv[1]; or return 1
     test (__saklasak_nargs) -lt $argv[2]
 end
 
-set -l commands history search select get get-type get-path history-size add add-image \
-    replace replace-image merge fav unfav delete list-histories get-history \
-    switch-history rename-history backup-item backup-history empty delete-history \
-    daemon pause resume stop start status quit settings history-limit preview-length \
-    images-support ignore-trailing max-entry-size set-primary compact completions help
-
 complete -c saklasak -f
-complete -c saklasak -n "not __fish_seen_subcommand_from $commands" -s h -l help -d 'Show help'
-complete -c saklasak -n "not __fish_seen_subcommand_from $commands" -l version -d 'Print the version'
+complete -c saklasak -n __saklasak_no_cmd -s h -l help -d 'Show help'
+complete -c saklasak -n __saklasak_no_cmd -l version -d 'Print the version'
 
-set -l top "not __fish_seen_subcommand_from $commands"
+set -l top __saklasak_no_cmd
 complete -c saklasak -n $top -a history -d 'List IDs and previews'
 complete -c saklasak -n $top -a search -d 'Find a substring in stored text'
 complete -c saklasak -n $top -a select -d 'Put an entry on the clipboard'
@@ -74,35 +87,35 @@ complete -c saklasak -n $top -a completions -d 'Print a completion script'
 
 # Listing flags.
 for cmd in history search
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l favourites -d 'Only favourites'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l use-index -d 'Label rows with positions'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l reverse -d 'Oldest first'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l raw -d 'Only previews'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l zero -d 'NUL-terminated rows'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l full -d 'Keep line breaks'
-    complete -c saklasak -n "__fish_seen_subcommand_from $cmd" -l preview-length -x -a 'off 40 80 160 320' -d 'Preview length'
+    complete -c saklasak -n "__saklasak_is $cmd" -l favourites -d 'Only favourites'
+    complete -c saklasak -n "__saklasak_is $cmd" -l use-index -d 'Label rows with positions'
+    complete -c saklasak -n "__saklasak_is $cmd" -l reverse -d 'Oldest first'
+    complete -c saklasak -n "__saklasak_is $cmd" -l raw -d 'Only previews'
+    complete -c saklasak -n "__saklasak_is $cmd" -l zero -d 'NUL-terminated rows'
+    complete -c saklasak -n "__saklasak_is $cmd" -l full -d 'Keep line breaks'
+    complete -c saklasak -n "__saklasak_is $cmd" -l preview-length -x -a 'off 40 80 160 320' -d 'Preview length'
 end
-complete -c saklasak -n '__fish_seen_subcommand_from history' -l images -d 'Only images'
-complete -c saklasak -n '__fish_seen_subcommand_from search' -s i -d 'Ignore case'
+complete -c saklasak -n '__saklasak_is history' -l images -d 'Only images'
+complete -c saklasak -n '__saklasak_is search' -s i -d 'Ignore case'
 
 # Entry arguments.
 complete -c saklasak -k -n '__saklasak_at select 1; or __saklasak_at get 1; or __saklasak_at get-type 1' -a '(__saklasak_entries)'
 complete -c saklasak -k -n '__saklasak_at get-path 1' -a '(__saklasak_entries --images)'
 complete -c saklasak -k -n '__saklasak_at replace 1; or __saklasak_at replace-image 1; or __saklasak_at backup-item 1' -a '(__saklasak_entries)'
-complete -c saklasak -k -n '__fish_seen_subcommand_from merge fav delete' -a '(__saklasak_entries)'
-complete -c saklasak -k -n '__fish_seen_subcommand_from unfav' -a '(__saklasak_entries --favourites)'
-complete -c saklasak -n '__fish_seen_subcommand_from merge' -l sep -x -d 'Separator'
+complete -c saklasak -k -n '__saklasak_is merge fav delete' -a '(__saklasak_entries)'
+complete -c saklasak -k -n '__saklasak_is unfav' -a '(__saklasak_entries --favourites)'
+complete -c saklasak -n '__saklasak_is merge' -l sep -x -d 'Separator'
 complete -c saklasak -n '__saklasak_at add-image 1' -F
-complete -c saklasak -n '__fish_seen_subcommand_from replace-image; and not __saklasak_at replace-image 1' -F
+complete -c saklasak -n '__saklasak_is replace-image; and not __saklasak_at replace-image 1' -F
 
 # History arguments.
 complete -c saklasak -n '__saklasak_at switch-history 1; or __saklasak_at rename-history 1' -a '(__saklasak_histories)'
 complete -c saklasak -n '__saklasak_at backup-history 1; or __saklasak_at delete-history 1' -a '(__saklasak_histories)'
-complete -c saklasak -n '__fish_seen_subcommand_from backup-item; and not __saklasak_at backup-item 1' -a '(__saklasak_histories)'
-complete -c saklasak -n '__fish_seen_subcommand_from list-histories' -l raw -d 'Names only'
-complete -c saklasak -n '__fish_seen_subcommand_from backup-history' -l skip-images -d 'Do not copy images'
-complete -c saklasak -n '__fish_seen_subcommand_from empty delete-history' -l force -d 'Include favourites'
-complete -c saklasak -n '__fish_seen_subcommand_from daemon' -s v -l verbose -d 'Log captures'
+complete -c saklasak -n '__saklasak_is backup-item; and not __saklasak_at backup-item 1' -a '(__saklasak_histories)'
+complete -c saklasak -n '__saklasak_is list-histories' -l raw -d 'Names only'
+complete -c saklasak -n '__saklasak_is backup-history' -l skip-images -d 'Do not copy images'
+complete -c saklasak -n '__saklasak_is empty delete-history' -l force -d 'Include favourites'
+complete -c saklasak -n '__saklasak_is daemon' -s v -l verbose -d 'Log captures'
 
 # Setting values.
 complete -c saklasak -n '__saklasak_at images-support 1; or __saklasak_at ignore-trailing 1; or __saklasak_at set-primary 1' -a 'on off'

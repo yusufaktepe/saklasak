@@ -169,6 +169,27 @@ fn history_names_complete_whole() {
     }
 }
 
+/// The command is the first word only: a later argument that happens to
+/// be a command name (a history called merge) does not count.
+#[test]
+fn fish_takes_only_the_first_word_for_the_command() {
+    if !have_tools(&["fish"]) {
+        return;
+    }
+    let env = setup();
+    env.ok(&["switch-history", "merge"]);
+    env.ok(&["switch-history", "default"]);
+    let none: [&str; 0] = [];
+    assert_eq!(fish_matches(&env, "saklasak rename-history merge "), none);
+    assert_eq!(fish_matches(&env, "saklasak add delete "), none);
+    assert_eq!(fish_matches(&env, "saklasak merge "), ["1", "2"]);
+    assert_eq!(fish_matches(&env, "saklasak fav 1 "), ["1", "2"]);
+    assert_eq!(
+        fish_matches(&env, "saklasak switch-history "),
+        ["default", "merge"]
+    );
+}
+
 #[test]
 fn fish_descriptions_leave_out_the_alignment() {
     if !have_tools(&["fish"]) {
