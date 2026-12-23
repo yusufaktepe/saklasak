@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
     PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent,
     Timestamp, Window, WindowClass,
 };
+use x11rb::protocol::{ErrorKind, Event as XEvent};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
@@ -330,9 +330,13 @@ impl X11 {
                     req.target
                 };
                 if data.len() > self.chunk {
+                    // Property changes drive the transfer; the window's
+                    // destruction (its client closing or crashing midway)
+                    // ends it, so its copy of the content is not kept.
                     self.conn.change_window_attributes(
                         req.requestor,
-                        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                        &ChangeWindowAttributesAux::new()
+                            .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
                     )?;
                     let len = data.len().min(u32::MAX as usize) as u32;
                     self.conn.change_property32(
@@ -439,6 +443,11 @@ impl X11 {
                 self.primary = None
             }
             XEvent::PropertyNotify(p) if p.window != self.window => self.continue_incr(&p)?,
+            XEvent::DestroyNotify(d) => self.incr.retain(|t| t.requestor != d.window),
+            // The requestor was gone before the transfer could start.
+            XEvent::Error(e) if e.error_kind == ErrorKind::Window => {
+                self.incr.retain(|t| t.requestor != e.bad_value)
+            }
             _ => {}
         }
         Ok(())
@@ -554,8 +563,14 @@ mod tests {
 
     impl Xvfb {
         fn start() -> Option<Self> {
-            // Clear of the integration tests' numbers (200 to 599 and up).
-            let n = (700..1000).find(|n| {
+            // Clear of the integration tests' numbers (200 to 599 and up),
+            // and distinct for each test: they run in parallel.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(700);
+            let n = std::iter::from_fn(|| {
+                Some(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            })
+            .take_while(|&n| n < 1000)
+            .find(|n| {
                 !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
                     && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists()
             })?;
@@ -580,6 +595,70 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+
+    /// A client that closes in the middle of a large paste, or before it
+    /// starts, ends its transfer, which no longer holds the content.
+    #[test]
+    fn a_paste_abandoned_midway_is_dropped() {
+        let Some(x) = Xvfb::start() else { return };
+        let mut ours = X11::connect_to(Some(&x.1)).unwrap();
+        let policy = Policy {
+            capture: false,
+            images: true,
+            max_size: None,
+        };
+        ours.publish(&Clip::Text("x".repeat(4 << 20)), false)
+            .unwrap();
+        let until = |ours: &mut X11, done: fn(&X11) -> bool, what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(ours) {
+                assert!(Instant::now() < deadline, "{what}");
+                ours.after_poll(true, &policy).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        for closes_first in [false, true] {
+            // Another client asks for the content.
+            let (other, screen) = x11rb::connect(Some(&x.1)).unwrap();
+            let window = other.generate_id().unwrap();
+            other
+                .create_window(
+                    x11rb::COPY_DEPTH_FROM_PARENT,
+                    window,
+                    other.setup().roots[screen].root,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    WindowClass::INPUT_ONLY,
+                    x11rb::COPY_FROM_PARENT,
+                    &CreateWindowAux::new(),
+                )
+                .unwrap();
+            let utf8 = ours.atoms.UTF8_STRING;
+            other
+                .convert_selection(window, ours.atoms.CLIPBOARD, utf8, utf8, CURRENT_TIME)
+                .unwrap();
+            other.sync().unwrap();
+            if closes_first {
+                // Gone before we answer.
+                drop(other);
+                until(&mut ours, |o| !o.incr.is_empty(), "the paste never started");
+            } else {
+                // Gone once the transfer runs.
+                until(&mut ours, |o| !o.incr.is_empty(), "the paste never started");
+                ours.conn.sync().unwrap();
+                drop(other);
+            }
+            until(
+                &mut ours,
+                |o| o.incr.is_empty(),
+                "the abandoned paste was kept",
+            );
         }
     }
 

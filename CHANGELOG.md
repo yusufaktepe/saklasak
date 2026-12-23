@@ -99,6 +99,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   another app took the clipboard, until it published something else.
   With capture paused, or the new copy skipped, a large entry stayed
   held. It is now released as soon as the clipboard is taken.
+- X11: a large paste whose receiving app closed midway, or right after
+  asking, kept a copy of the entry in the daemon's memory until another
+  large paste came along, if ever. The transfer now ends when the app's
+  window goes away.
 
 ## [v0.5.2] - 2026-12-20
 
