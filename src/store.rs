@@ -716,11 +716,11 @@ impl Store {
     }
 
     fn image_used(&self, name: &str) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)",
-            [name],
-            |r| r.get(0),
-        )?)
+        // Cached: release_images asks once per file.
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM entries WHERE path = ?1)")?
+            .query_row([name], |r| r.get(0))?)
     }
 
     /// Resolve an [`EntryRef`] to an entry ID in history `h`.
