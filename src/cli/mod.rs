@@ -459,7 +459,8 @@ impl Ctx {
         let args = Args::parse(p, &[], &[])?;
         args.expect(1, usize::MAX, "delete ID...")?;
         let h = self.active()?;
-        // Resolve every argument first so positions refer to the same list.
+        // Resolve every argument first, so one that does not resolve
+        // deletes nothing.
         let ids = args
             .positional
             .iter()
