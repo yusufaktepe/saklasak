@@ -596,6 +596,11 @@ fn histories() {
     // backup-item prints the new ID, then the matching one.
     let copy = env.ok(&["backup-item", "@0", "archive"]);
     assert_eq!(env.ok(&["backup-item", "@0", "archive"]), copy);
+    // Not into its own history, where it would only move to the top.
+    assert!(
+        env.fail(&["backup-item", "@0", "work2"])
+            .contains("already in history 'work2'; select moves it")
+    );
     env.ok(&["switch-history", "archive"]);
     assert_eq!(rows(&env, &[]), [format!("{}: work entry", copy.trim())]);
 }

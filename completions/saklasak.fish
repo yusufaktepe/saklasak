@@ -10,6 +10,14 @@ function __saklasak_histories
     saklasak list-histories --raw 2>/dev/null
 end
 
+# All but the active history, which backup-item refuses as its destination.
+function __saklasak_other_histories
+    set -l active (saklasak get-history 2>/dev/null)
+    for name in (__saklasak_histories)
+        test "$name" = "$active"; or printf '%s\n' $name
+    end
+end
+
 # The command: always the first word after saklasak. A later argument that
 # happens to be a command name (a history called merge) is not one.
 function __saklasak_cmd
@@ -111,7 +119,7 @@ complete -c saklasak -n '__saklasak_is replace-image; and not __saklasak_at repl
 # History arguments.
 complete -c saklasak -n '__saklasak_at switch-history 1; or __saklasak_at rename-history 1' -a '(__saklasak_histories)'
 complete -c saklasak -n '__saklasak_at backup-history 1; or __saklasak_at delete-history 1' -a '(__saklasak_histories)'
-complete -c saklasak -n '__saklasak_is backup-item; and not __saklasak_at backup-item 1' -a '(__saklasak_histories)'
+complete -c saklasak -n '__saklasak_is backup-item; and not __saklasak_at backup-item 1' -a '(__saklasak_other_histories)'
 complete -c saklasak -n '__saklasak_is list-histories' -l raw -d 'Names only'
 complete -c saklasak -n '__saklasak_is backup-history' -l skip-images -d 'Do not copy images'
 complete -c saklasak -n '__saklasak_is empty delete-history' -l force -d 'Include favourites'

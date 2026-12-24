@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - The minimum Rust version is now 1.89, which rusqlite 0.44 requires.
   Building with Rust 1.88, as advertised before, failed.
+- `saklasak backup-item` refuses the active history as its destination.
+  Copied into its own history, an entry only moved to the top, as
+  `select` does, while another history was more likely meant.
 
 ### Fixed
 - Automatic database maintenance could stall the daemon for up to 5

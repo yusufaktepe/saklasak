@@ -51,8 +51,9 @@ Manage histories
                               publish its newest entry
   rename-history [SRC] DEST   Rename SRC, or the active history. DEST must be
                               unused. The default history is permanent.
-  backup-item ID DEST         Copy one entry to DEST and print its new or
-                              matching ID. Create DEST if needed.
+  backup-item ID DEST         Copy one entry to another history, DEST, and
+                              print its new or matching ID. Create DEST if
+                              needed.
   backup-history [--skip-images] [SRC] DEST
                               Copy SRC, or the active history, to a new DEST
   empty [--force]             Clear the active history. Use --force to include

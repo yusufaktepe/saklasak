@@ -543,12 +543,14 @@ impl Ctx {
         args.expect(2, 2, "backup-item ID DEST")?;
         let h = self.active()?;
         let id = self.resolve(&h, &args.positional[0])?;
-        let dest = self.store.ensure_history(&args.text(1)?.unwrap())?;
-        let top_before = self.store.top(&h)?;
-        let stored = self.store.copy_entry(id, &dest)?;
-        if dest.id == h.id && self.store.top(&h)? != top_before {
-            self.sync_for(&h, false)?;
+        let name = args.text(1)?.unwrap();
+        // Copied into its own history, the entry would only move to the
+        // top, as select does: more likely another history was meant.
+        if name == h.name {
+            bail!("the entry is already in history '{name}'; select moves it to the top");
         }
+        let dest = self.store.ensure_history(&name)?;
+        let stored = self.store.copy_entry(id, &dest)?;
         outln!("{}", stored.id)?;
         Ok(())
     }

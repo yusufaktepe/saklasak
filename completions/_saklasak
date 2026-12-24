@@ -20,10 +20,16 @@ _saklasak_entries() {
 }
 
 # Names may hold colons, which _describe would take for a description, so
-# they go to compadd whole; no output gives no candidates.
+# they go to compadd whole; no output gives no candidates. With --others,
+# the active history is left out: a substituted name matches literally,
+# so `a*` leaves `ab` in.
 _saklasak_histories() {
   local -a histories expl
   histories=(${(f)"$(_call_program histories saklasak list-histories --raw 2>/dev/null)"})
+  if (( ${@[(I)--others]} )); then
+    local active=$(_call_program histories saklasak get-history 2>/dev/null)
+    histories=(${histories:#$active})
+  fi
   _wanted histories expl 'history' compadd -a histories
 }
 
@@ -105,7 +111,7 @@ _saklasak() {
     list-histories) _arguments '--raw[names only, without the active mark]' ;;
     switch-history) _arguments ':history:_saklasak_histories' ;;
     rename-history) _arguments ':history:_saklasak_histories' '::new name:' ;;
-    backup-item) _arguments ':entry:_saklasak_entries' ':destination history:_saklasak_histories' ;;
+    backup-item) _arguments ':entry:_saklasak_entries' ':destination history:_saklasak_histories --others' ;;
     backup-history)
       _arguments '--skip-images[do not copy images]' ':history:_saklasak_histories' '::new history name:' ;;
     empty) _arguments '--force[include favourites]' ;;

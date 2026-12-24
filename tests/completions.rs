@@ -169,6 +169,23 @@ fn history_names_complete_whole() {
     }
 }
 
+/// backup-item's destination leaves out the active history, which it
+/// refuses. Matched exactly: an active `a*` leaves `ab` offered.
+#[test]
+fn backup_item_offers_only_other_histories() {
+    let env = Env::new();
+    for name in ["ab", "a*"] {
+        env.ok(&["switch-history", name]);
+    }
+    let others = ["ab", "default"];
+    if have_tools(&["zsh"]) {
+        assert_eq!(zsh_matches(&env, "saklasak backup-item 1 "), others);
+    }
+    if have_tools(&["fish"]) {
+        assert_eq!(fish_matches(&env, "saklasak backup-item 1 "), others);
+    }
+}
+
 /// The command is the first word only: a later argument that happens to
 /// be a command name (a history called merge) does not count.
 #[test]
