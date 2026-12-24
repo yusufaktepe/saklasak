@@ -40,6 +40,9 @@ macro_rules! outln {
     }};
 }
 
+/// Context for a clipboard refresh that failed after the change was made.
+const NOT_REFRESHED: &str = "the clipboard was not refreshed";
+
 /// Run the command line; returns the process exit code.
 pub fn run() -> Result<std::process::ExitCode> {
     let mut parser = lexopt::Parser::from_env();
@@ -184,10 +187,21 @@ impl Ctx {
 
     /// Ask the daemon to publish the newest entry. With `warn`, say so when
     /// no daemon is running.
+    ///
+    /// Commands ask only once their change is made, so a failure says that
+    /// only the clipboard is behind, as does [`Ctx::clear`].
     fn sync(&self, warn: bool) -> Result<()> {
-        if ipc::send(&self.paths.socket, Request::Sync)?.is_none() && warn {
+        let sent = ipc::send(&self.paths.socket, Request::Sync).context(NOT_REFRESHED)?;
+        if sent.is_none() && warn {
             eprintln!("saklasak: the daemon is not running; the clipboard is unchanged");
         }
+        Ok(())
+    }
+
+    /// Ask the daemon to clear the clipboard, once the active history is
+    /// empty; see [`Ctx::sync`].
+    fn clear(&self) -> Result<()> {
+        ipc::send(&self.paths.socket, Request::Clear).context(NOT_REFRESHED)?;
         Ok(())
     }
 
@@ -215,9 +229,7 @@ impl Ctx {
             return Ok(());
         }
         match self.store.top(h)? {
-            None => {
-                ipc::send(&self.paths.socket, Request::Clear)?;
-            }
+            None => self.clear()?,
             Some(top) if Some(top) != top_before => self.sync(false)?,
             Some(_) => {}
         }
@@ -236,9 +248,12 @@ impl Ctx {
     fn store_new(&self, h: &History, clip: Clip) -> Result<()> {
         let clip = store::prepare(clip, &self.store.settings()?, false)?;
         let Stored { id, .. } = self.store.add(h, &clip)?;
-        self.sync_for(h, false)?;
+        // The ID is printed even if the refresh fails: the entry is stored.
+        // Not before asking, though: output closed early would end the
+        // command before the clipboard is refreshed.
+        let refreshed = self.sync_for(h, false);
         outln!("{id}")?;
-        Ok(())
+        refreshed
     }
 
     // ----- Browse and paste -----
@@ -396,11 +411,14 @@ impl Ctx {
         // Replacements keep trailing whitespace exactly as given.
         let clip = store::prepare(clip, &self.store.settings()?, true)?;
         let (stored, newest_changed) = self.store.replace(&h, id, &clip)?;
-        if newest_changed {
-            self.sync_for(&h, false)?;
-        }
+        // Printed whether the refresh works or not, as in store_new.
+        let refreshed = if newest_changed {
+            self.sync_for(&h, false)
+        } else {
+            Ok(())
+        };
         outln!("{}", stored.id)?;
-        Ok(())
+        refreshed
     }
 
     fn merge(&self, p: &mut lexopt::Parser) -> Result<()> {
@@ -571,7 +589,7 @@ impl Ctx {
             let default = self.store.history(store::DEFAULT_HISTORY)?;
             match self.store.top(&default)? {
                 Some(_) => self.sync(false)?,
-                None => drop(ipc::send(&self.paths.socket, Request::Clear)?),
+                None => self.clear()?,
             }
         }
         Ok(())

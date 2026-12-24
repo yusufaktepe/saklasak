@@ -176,6 +176,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without a word: `saklasak quit`, or a change whose clipboard refresh was
   then lost. Only output closed early (`saklasak history | head`) now ends
   a command quietly; this fails with "cannot talk to the daemon".
+- When the daemon failed to refresh the clipboard, or did not answer,
+  `saklasak add`, `replace`, `merge`, `add-image` and piped input stored
+  the entry yet printed no ID, and every command that refreshes the
+  clipboard reported only the daemon's error, as if nothing had changed.
+  The ID is now printed and the error begins "the clipboard was not
+  refreshed"; the command still fails.
 - While capture was paused, a `delete` or `empty` that left the history
   empty could clear the clipboard of an entry added just after it: its
   request to clear, decided before the add, reached the daemon after the

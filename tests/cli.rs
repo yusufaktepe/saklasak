@@ -109,6 +109,46 @@ fn a_daemon_closing_without_an_answer_fails_the_command() {
     }
 }
 
+/// A clipboard refresh the daemon fails leaves the change made, says that
+/// only the refresh failed, and still prints the entry's ID.
+#[test]
+fn a_failed_clipboard_refresh_still_reports_the_change() {
+    use std::io::{BufRead, BufReader, Write};
+    let env = Env::new();
+    env.add("x");
+    let socket = env.dir.path().join("saklasak.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            writeln!(&stream, "err cannot publish").unwrap();
+        }
+    });
+    let refused = |args: &[&str]| {
+        let out = env.run_with(args, b"");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{args:?} succeeded");
+        assert!(
+            stderr.contains("the clipboard was not refreshed: daemon: cannot publish"),
+            "{args:?}: {stderr}"
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let y = refused(&["add", "y"]);
+    assert_eq!(rows(&env, &["--raw"]), ["y", "x"]);
+    assert_eq!(y, "2\n");
+    // Replaced with content held by another entry: merged into that one,
+    // whose ID is printed.
+    let x = refused(&["replace", "@0", "x"]);
+    assert_eq!(rows(&env, &["--raw"]), ["x"]);
+    assert_eq!(x, "1\n");
+    refused(&["delete", "@0"]);
+    assert_eq!(env.ok(&["history-size"]), "0\n");
+}
+
 /// A daemon that takes no connections, stopped or stuck, fails a command
 /// within the reply timeout once its queue is full, rather than leaving it
 /// waiting to connect.
