@@ -171,6 +171,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the first unused image file they could not remove: the other files and
   entries whose image file was missing were left, and `compact` did not
   go on to shrink the database. Such a file is now reported and skipped.
+- A command whose request the daemon closed the connection on unread, as
+  a daemon crashing or exiting meanwhile does, could exit successfully
+  without a word: `saklasak quit`, or a change whose clipboard refresh was
+  then lost. Only output closed early (`saklasak history | head`) now ends
+  a command quietly; this fails with "cannot talk to the daemon".
 - While capture was paused, a `delete` or `empty` that left the history
   empty could clear the clipboard of an entry added just after it: its
   request to clear, decided before the add, reached the daemon after the

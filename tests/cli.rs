@@ -85,6 +85,30 @@ fn quit_needs_no_data_directory() {
     assert!(stderr.contains("the daemon is not running"), "{stderr}");
 }
 
+/// A daemon that goes away without answering, as one that crashes or exits
+/// meanwhile, fails a command. Writing the request then may meet a broken
+/// pipe, which is quiet only for closed output (`saklasak … | head`).
+#[test]
+fn a_daemon_closing_without_an_answer_fails_the_command() {
+    let env = Env::new();
+    let socket = env.dir.path().join("saklasak.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            drop(stream);
+        }
+    });
+    // Whether the connection is closed before the request is written, the
+    // case that broke the pipe, is down to timing: so many tries that each
+    // case comes up.
+    for _ in 0..20 {
+        let out = env.run_with(&["quit"], b"");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "quit succeeded: {stderr}");
+        assert!(stderr.contains("daemon"), "{stderr}");
+    }
+}
+
 /// A daemon that takes no connections, stopped or stuck, fails a command
 /// within the reply timeout once its queue is full, rather than leaving it
 /// waiting to connect.
