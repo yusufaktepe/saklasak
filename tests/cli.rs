@@ -598,6 +598,67 @@ fn image_files_are_shared_and_released() {
 }
 
 #[test]
+fn an_image_file_that_cannot_be_removed_leaves_the_change_standing() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    env.add("older");
+    let id = env.ok_with(&["add-image"], &png(2, 2, 50));
+    // A directory in place of the file: remove_file fails on it, even as
+    // root, which a directory denying removal would not stop.
+    let file = std::fs::read_dir(&images)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    let out = env.run_with(&["delete", id.trim()], b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "delete failed: {stderr}");
+    assert!(stderr.contains("cannot remove image file"), "{stderr}");
+    assert_eq!(rows(&env, &["--raw"]), ["older"]);
+    assert!(file.is_dir(), "left for the next cleanup");
+}
+
+#[test]
+fn files_that_cannot_be_removed_leave_the_others_removed() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    for padding in 0..10 {
+        env.ok_with(&["add-image"], &png(2, 2, padding));
+    }
+    // Two blocked, so that no order of removal can reach them only last.
+    let blocked: Vec<_> = std::fs::read_dir(&images)
+        .unwrap()
+        .take(2)
+        .map(|e| e.unwrap().path())
+        .collect();
+    for file in &blocked {
+        std::fs::remove_file(file).unwrap();
+        std::fs::create_dir(file).unwrap();
+    }
+
+    let out = env.run_with(&["empty"], b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "empty failed: {stderr}");
+    assert_eq!(
+        stderr.matches("cannot remove image file").count(),
+        2,
+        "{stderr}"
+    );
+    let mut left: Vec<_> = std::fs::read_dir(&images)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    left.sort();
+    let mut blocked = blocked;
+    blocked.sort();
+    assert_eq!(left, blocked);
+}
+
+#[test]
 fn adding_an_image_again_restores_its_missing_file() {
     let env = Env::new();
     let images = env.dir.path().join("data/images");

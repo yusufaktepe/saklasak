@@ -511,7 +511,7 @@ impl Store {
         let paths = self.delete_where("history_id = ?1", params![h.id])?;
         tx.execute("DELETE FROM histories WHERE id = ?1", [h.id])?;
         tx.commit()?;
-        self.release_images(&paths)?;
+        self.release_images(&paths);
         Ok(was_active)
     }
 
@@ -551,7 +551,7 @@ impl Store {
             "history_id = ?1 AND (?2 OR favourite = 0)",
             params![h.id, force],
         )?;
-        self.release_images(&paths)?;
+        self.release_images(&paths);
         Ok(paths.len())
     }
 
@@ -621,7 +621,7 @@ impl Store {
         };
         let pruned = self.prune(h, s.history_limit)?;
         tx.commit()?;
-        self.release_images(&pruned)?;
+        self.release_images(&pruned);
         Ok(stored)
     }
 
@@ -698,21 +698,44 @@ impl Store {
     /// Runs under the write lock: image files are only written while it is
     /// held (see [`Store::columns`]), so another process cannot save a file
     /// and point a new row at it between the check and the removal.
-    fn release_images(&self, paths: &[Option<String>]) -> Result<()> {
+    ///
+    /// Called once the entries are deleted and committed, so a failure here
+    /// is only a warning: the change stands, and the command goes on to
+    /// refresh the clipboard. A file left behind is unused, and
+    /// [`Store::cleanup_orphans`] removes it.
+    fn release_images(&self, paths: &[Option<String>]) {
         // Each file once: histories sharing images, as backups do, pass the
         // same path once per history they were pruned from.
         let names: HashSet<&str> = paths.iter().flatten().map(String::as_str).collect();
         if names.is_empty() {
-            return Ok(());
+            return;
         }
-        let tx = self.write_tx()?;
-        for name in names {
-            if !self.image_used(name)? {
-                self.images.remove(name)?;
+        let mut left = false;
+        let release = || -> Result<()> {
+            let tx = self.write_tx()?;
+            for name in names {
+                // Reported and skipped, as in cleanup_orphans, so the other
+                // files are still removed.
+                if !self.image_used(name)?
+                    && let Err(e) = self.images.remove(name)
+                {
+                    eprintln!("saklasak: cannot remove image file {name}: {e:#}");
+                    left = true;
+                }
             }
+            tx.commit()?;
+            Ok(())
+        };
+        if let Err(e) = release() {
+            eprintln!("saklasak: cannot remove unused image files: {e:#}");
+            left = true;
         }
-        tx.commit()?;
-        Ok(())
+        if left {
+            eprintln!(
+                "saklasak: unused image files are removed when the daemon next starts, \
+                 or by saklasak compact"
+            );
+        }
     }
 
     fn image_used(&self, name: &str) -> Result<bool> {
@@ -981,7 +1004,8 @@ impl Store {
             paths.extend(self.delete_where("id = ?1", [id])?);
         }
         tx.commit()?;
-        self.release_images(&paths)
+        self.release_images(&paths);
+        Ok(())
     }
 
     /// Replace the content of entry `id` (in history `h`) with prepared
@@ -1070,7 +1094,7 @@ impl Store {
             }
         };
         tx.commit()?;
-        self.release_images(&old_paths)?;
+        self.release_images(&old_paths);
         Ok((stored, stored.duplicate || was_newest))
     }
 
@@ -1121,7 +1145,7 @@ impl Store {
         };
         let pruned = self.prune(dest, s.history_limit)?;
         tx.commit()?;
-        self.release_images(&pruned)?;
+        self.release_images(&pruned);
         Ok(stored)
     }
 
@@ -1138,7 +1162,8 @@ impl Store {
             pruned.extend(self.prune(&h, limit)?);
         }
         tx.commit()?;
-        self.release_images(&pruned)
+        self.release_images(&pruned);
+        Ok(())
     }
 
     /// Set `ignore-trailing` to `value` and recompute text hashes for it, in

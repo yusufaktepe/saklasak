@@ -160,6 +160,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stored while it was being typed or piped in, they overwrote the entry
   that had moved into that position. The position is now worked out
   first.
+- Removing an image entry whose file could not be deleted, its directory
+  read-only for example, removed the entry yet reported failure, and left
+  the clipboard holding it. This held for `delete`, `replace`, `empty`,
+  `delete-history`, `history-limit` and copies pruning old entries. The
+  change now stands, with a warning naming each such file. The other
+  files are still removed, and those left behind are removed when the
+  daemon next starts or by `saklasak compact`.
 - While capture was paused, a `delete` or `empty` that left the history
   empty could clear the clipboard of an entry added just after it: its
   request to clear, decided before the add, reached the daemon after the
