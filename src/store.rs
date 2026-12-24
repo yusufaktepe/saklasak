@@ -699,11 +699,14 @@ impl Store {
     /// held (see [`Store::columns`]), so another process cannot save a file
     /// and point a new row at it between the check and the removal.
     fn release_images(&self, paths: &[Option<String>]) -> Result<()> {
-        if paths.iter().all(Option::is_none) {
+        // Each file once: histories sharing images, as backups do, pass the
+        // same path once per history they were pruned from.
+        let names: HashSet<&str> = paths.iter().flatten().map(String::as_str).collect();
+        if names.is_empty() {
             return Ok(());
         }
         let tx = self.write_tx()?;
-        for name in paths.iter().flatten() {
+        for name in names {
             if !self.image_used(name)? {
                 self.images.remove(name)?;
             }
