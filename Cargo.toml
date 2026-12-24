@@ -1,6 +1,6 @@
 [package]
 name = "saklasak"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # rusqlite 0.44 (let chains and slice::as_chunks need 1.88)
 rust-version = "1.89"

@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-24
+
 ### Added
 - `saklasak list-histories` shows how many entries each history holds,
   favourites included, before its name. `--raw` still prints names only;
@@ -463,7 +465,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new database, opening retries while another process holds the lock, and
   write transactions start with `BEGIN IMMEDIATE`.
 
-[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/yusufaktepe/saklasak/compare/v0.7.0...HEAD
+[v0.7.0]: https://github.com/yusufaktepe/saklasak/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/yusufaktepe/saklasak/compare/v0.5.2...v0.6.0
 [v0.5.2]: https://github.com/yusufaktepe/saklasak/compare/v0.5.1...v0.5.2
 [v0.5.1]: https://github.com/yusufaktepe/saklasak/compare/v0.5.0...v0.5.1
