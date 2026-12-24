@@ -659,6 +659,39 @@ fn files_that_cannot_be_removed_leave_the_others_removed() {
 }
 
 #[test]
+fn compact_goes_on_past_a_file_it_cannot_remove() {
+    let env = Env::new();
+    let images = env.dir.path().join("data/images");
+    env.add("text");
+    env.ok_with(&["add-image"], &png(2, 2, 50));
+    for entry in std::fs::read_dir(&images).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    // Unused, and directories, so they cannot be removed, even as root.
+    let stray = images.join("stray.png");
+    std::fs::create_dir(&stray).unwrap();
+    std::fs::create_dir(images.join(".left.tmp")).unwrap();
+
+    let out = env.run_with(&["compact"], b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "compact failed: {stderr}");
+    assert!(
+        stderr.contains("cannot remove image file stray.png"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("cannot remove temporary image file .left.tmp"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("removed 0 unused image file(s) and 1 broken entry(s)"),
+        "{stderr}"
+    );
+    assert_eq!(rows(&env, &["--raw"]), ["text"]);
+    assert!(stray.is_dir());
+}
+
+#[test]
 fn adding_an_image_again_restores_its_missing_file() {
     let env = Env::new();
     let images = env.dir.path().join("data/images");

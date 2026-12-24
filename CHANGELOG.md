@@ -167,6 +167,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   change now stands, with a warning naming each such file. The other
   files are still removed, and those left behind are removed when the
   daemon next starts or by `saklasak compact`.
+- `saklasak compact`, and the daemon's cleanup when it starts, gave up at
+  the first unused image file they could not remove: the other files and
+  entries whose image file was missing were left, and `compact` did not
+  go on to shrink the database. Such a file is now reported and skipped.
 - While capture was paused, a `delete` or `empty` that left the history
   empty could clear the clipboard of an entry added just after it: its
   request to clear, decided before the add, reached the daemon after the

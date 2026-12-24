@@ -1281,10 +1281,14 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?
         };
         let mut files = 0;
+        // A file that cannot be removed is reported and skipped, so it
+        // does not stop the cleanup of the others and of broken entries.
         for name in self.images.list()? {
             if !paths.contains(&name) {
-                self.images.remove(&name)?;
-                files += 1;
+                match self.images.remove(&name) {
+                    Ok(()) => files += 1,
+                    Err(e) => eprintln!("saklasak: cannot remove image file {name}: {e:#}"),
+                }
             }
         }
         let mut rows = 0;

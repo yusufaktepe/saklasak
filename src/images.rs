@@ -122,8 +122,12 @@ impl ImageStore {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') && name.ends_with(".tmp") {
-                self.remove_path(&entry.path())?;
+            if name.starts_with('.')
+                && name.ends_with(".tmp")
+                && let Err(e) = self.remove_path(&entry.path())
+            {
+                // Reported and skipped, as in Store::cleanup_orphans.
+                eprintln!("saklasak: cannot remove temporary image file {name}: {e:#}");
             }
         }
         Ok(())
