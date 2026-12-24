@@ -7,6 +7,7 @@
 //! newest entry has the largest. Moving an entry to the top only assigns it a
 //! new `seq`, so its ID never changes.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -1243,20 +1244,21 @@ impl Store {
     pub fn cleanup_orphans(&self) -> Result<(usize, usize)> {
         let tx = self.write_tx()?;
         self.images.remove_temporary()?;
-        let mut files = 0;
-        for name in self.images.list()? {
-            if !self.image_used(&name)? {
-                self.images.remove(&name)?;
-                files += 1;
-            }
-        }
-        let paths: Vec<String> = {
+        // Every referenced file, read once rather than looked up per file.
+        let paths: HashSet<String> = {
             let mut stmt = self
                 .conn
                 .prepare("SELECT DISTINCT path FROM entries WHERE path IS NOT NULL")?;
             stmt.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
+        let mut files = 0;
+        for name in self.images.list()? {
+            if !paths.contains(&name) {
+                self.images.remove(&name)?;
+                files += 1;
+            }
+        }
         let mut rows = 0;
         // Only when the file is known to be missing: one that cannot be
         // checked for now, its directory unreadable or its disk away, may
