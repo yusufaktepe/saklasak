@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `saklasak list-histories` shows how many entries each history holds,
+  favourites included, before its name. `--raw` still prints names only;
+  `--raw --counts` prints each count, a tab and the name, for scripts.
+- The history pickers of `fzf-saklasak` and `rofi-saklasak` show each
+  history's entry count too. Typing still matches names only.
+
 ## [v0.6.0] - 2026-12-24
 
 ### Changed

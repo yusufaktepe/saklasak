@@ -492,17 +492,37 @@ impl Ctx {
     // ----- Histories -----
 
     fn list_histories(&self, p: &mut lexopt::Parser) -> Result<()> {
-        let args = Args::parse(p, &["--raw"], &[])?;
-        args.expect(0, 0, "list-histories [--raw]")?;
-        let active = self.active()?;
+        let usage = "list-histories [--raw [--counts]]";
+        let args = Args::parse(p, &["--raw", "--counts"], &[])?;
+        args.expect(0, 0, usage)?;
         let mut out = io::BufWriter::new(io::stdout().lock());
-        for h in self.store.list_histories()? {
-            let mark = if h.id == active.id && !args.has("--raw") {
-                " *"
-            } else {
-                ""
-            };
-            writeln!(out, "{}{mark}", h.name)?;
+        if args.has("--counts") {
+            // The plain listing shows counts already; this is the form for
+            // scripts. Names hold no control characters, so the tab splits
+            // each line unambiguously.
+            if !args.has("--raw") {
+                bail!("usage: saklasak {usage}");
+            }
+            for (h, n) in self.store.list_histories_counted()? {
+                writeln!(out, "{n}\t{}", h.name)?;
+            }
+        } else if args.has("--raw") {
+            for h in self.store.list_histories()? {
+                writeln!(out, "{}", h.name)?;
+            }
+        } else {
+            let active = self.active()?;
+            let histories = self.store.list_histories_counted()?;
+            // Counts first, right-aligned: names of any length line up.
+            let width = histories
+                .iter()
+                .map(|(_, n)| n.to_string().len())
+                .max()
+                .unwrap_or(1);
+            for (h, n) in histories {
+                let mark = if h.id == active.id { " *" } else { "" };
+                writeln!(out, "{n:>width$}  {}{mark}", h.name)?;
+            }
         }
         out.flush()?;
         Ok(())

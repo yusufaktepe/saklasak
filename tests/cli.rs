@@ -562,6 +562,36 @@ fn favourites_and_delete() {
     assert!(env.fail(&["delete", "1"]).contains("no entry with ID 1"));
 }
 
+/// Counts come first, right-aligned, so that names of any length line up;
+/// favourites count too. --raw stays names only.
+#[test]
+fn list_histories_shows_entry_counts() {
+    let env = Env::new();
+    for i in 0..10 {
+        env.add(&format!("entry {i}"));
+    }
+    env.ok(&["fav", "@0"]);
+    env.ok(&["switch-history", "two words"]);
+    env.add("a");
+    env.add("b");
+    assert_eq!(
+        env.ok(&["list-histories"]),
+        "10  default\n 2  two words *\n"
+    );
+    assert_eq!(env.ok(&["list-histories", "--raw"]), "default\ntwo words\n");
+    // For scripts: count, a tab, the exact name, with no padding or mark.
+    // Names hold no control characters, so the tab always splits them.
+    env.ok(&["switch-history", "ends *"]);
+    assert_eq!(
+        env.ok(&["list-histories", "--raw", "--counts"]),
+        "10\tdefault\n0\tends *\n2\ttwo words\n"
+    );
+    assert!(
+        env.fail(&["list-histories", "--counts"])
+            .contains("usage: saklasak list-histories [--raw [--counts]]")
+    );
+}
+
 #[test]
 fn histories() {
     let env = Env::new();
@@ -570,7 +600,7 @@ fn histories() {
 
     env.ok(&["switch-history", "work"]);
     assert_eq!(env.ok(&["get-history"]), "work\n");
-    assert_eq!(env.ok(&["list-histories"]), "default\nwork *\n");
+    assert_eq!(env.ok(&["list-histories"]), "1  default\n0  work *\n");
     assert_eq!(env.ok(&["list-histories", "--raw"]), "default\nwork\n");
     let work = env.add("work entry");
     // IDs are shared by all histories and only resolve in the active one.

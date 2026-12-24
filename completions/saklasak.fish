@@ -121,6 +121,7 @@ complete -c saklasak -n '__saklasak_at switch-history 1; or __saklasak_at rename
 complete -c saklasak -n '__saklasak_at backup-history 1; or __saklasak_at delete-history 1' -a '(__saklasak_histories)'
 complete -c saklasak -n '__saklasak_is backup-item; and not __saklasak_at backup-item 1' -a '(__saklasak_other_histories)'
 complete -c saklasak -n '__saklasak_is list-histories' -l raw -d 'Names only'
+complete -c saklasak -n '__saklasak_is list-histories' -l counts -d 'With --raw: COUNT<TAB>NAME'
 complete -c saklasak -n '__saklasak_is backup-history' -l skip-images -d 'Do not copy images'
 complete -c saklasak -n '__saklasak_is empty delete-history' -l force -d 'Include favourites'
 complete -c saklasak -n '__saklasak_is daemon' -s v -l verbose -d 'Log captures'

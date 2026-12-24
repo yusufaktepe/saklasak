@@ -108,7 +108,7 @@ _saklasak() {
     merge) _arguments '--sep[separator]:separator:' '*:entry:_saklasak_entries' ;;
     fav|delete) _arguments '*:entry:_saklasak_entries' ;;
     unfav) _arguments '*:favourite:_saklasak_entries --favourites' ;;
-    list-histories) _arguments '--raw[names only, without the active mark]' ;;
+    list-histories) _arguments '--raw[names only]' '--counts[with --raw, COUNT<TAB>NAME]' ;;
     switch-history) _arguments ':history:_saklasak_histories' ;;
     rename-history) _arguments ':history:_saklasak_histories' '::new name:' ;;
     backup-item) _arguments ':entry:_saklasak_entries' ':destination history:_saklasak_histories --others' ;;

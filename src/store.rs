@@ -463,6 +463,25 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// All histories, sorted by name, each with its number of entries,
+    /// favourites included. Counted in the same query, so the counts and
+    /// the names agree.
+    pub fn list_histories_counted(&self) -> Result<Vec<(History, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT h.id, h.name, count(e.id) FROM histories h
+             LEFT JOIN entries e ON e.history_id = h.id
+             GROUP BY h.id ORDER BY h.name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let h = History {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            };
+            Ok((h, r.get::<_, i64>(2)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn rename_history(&self, src: &History, dest: &str) -> Result<()> {
         if src.name == DEFAULT_HISTORY {
             bail!("the default history cannot be renamed");

@@ -403,7 +403,7 @@ pick_history() {
 	after="reload($me _history_rows)+transform-header($me _picker_header)"
 	out=$(history_rows |
 		fzf "${Fzf_Reset[@]}" --no-preview --print-query --prompt 'History ❯ ' --header "$(picker_header)" \
-			--delimiter '\t' --with-nth 2 \
+			--delimiter '\t' --with-nth 2,3 --nth 2 --tabstop 1 \
 			--bind "${Keys[add]}:print-query" --bind "${Keys[histories]}:abort" \
 			--bind "${Keys[delete]}:execute($me _delete_history {s1})+$after" \
 			--bind "${Keys[edit]}:execute($me _rename_history {s1})+$after" \
@@ -414,19 +414,25 @@ pick_history() {
 	[[ $name ]] && try_saklasak switch-history -- "$name"
 }
 
-# The histories for the picker: each one's exact name, a tab, and the name
-# as shown, the active one marked " *". The mark is not part of the name,
-# which may itself end in " *"; names cannot contain a tab.
+# The histories for the picker: each one's exact name, its entry count and
+# the name as shown, the active one marked " *", separated by tabs. The mark
+# is not part of the name, which may itself end in " *"; names cannot
+# contain a tab. Only the name shown is searched (--nth), not the count.
 history_rows() {
-	local active name
+	local active rows=() row count name label width=1
 	active=$(saklasak get-history)
-	while IFS= read -r name; do
-		if [[ $name == "$active" ]]; then
-			printf '%s\t%s *\n' "$name" "$name"
-		else
-			printf '%s\t%s\n' "$name" "$name"
-		fi
-	done < <(saklasak list-histories --raw)
+	mapfile -t rows < <(saklasak list-histories --raw --counts)
+	# Counts right-aligned, as list-histories shows them.
+	for row in "${rows[@]}"; do
+		count=${row%%$'\t'*}
+		(( ${#count} > width )) && width=${#count}
+	done
+	for row in "${rows[@]}"; do
+		count=${row%%$'\t'*} name=${row#*$'\t'}
+		label=$name
+		[[ $name == "$active" ]] && label+=' *'
+		printf '%s\t%*s \t%s\n' "$name" "$width" "$count" "$label"
+	done
 }
 
 # The history picker's header: the last message, or its keys.

@@ -45,7 +45,10 @@ Add and edit
   to the top and is published instead.
 
 Manage histories
-  list-histories [--raw]      List histories (* marks the active one)
+  list-histories [--raw [--counts]]
+                              List histories with their entry counts (* marks
+                              the active one). --raw prints names only, and
+                              with --counts, COUNT<TAB>NAME, for scripts.
   get-history                 Print the active history name
   switch-history NAME         Switch to NAME, creating it if needed, and
                               publish its newest entry

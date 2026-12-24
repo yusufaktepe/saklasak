@@ -674,13 +674,30 @@ menu_history() {
 	fi
 }
 
-menu_histories() {
-	local names=() labels=() current active=0 i output code index name
+# The history picker's rows, from menu_histories' labels and counts. Each
+# shows its entry count before the label (rofi's display option), counts
+# right-aligned, while only the label is matched as you type; a rofi
+# without the option shows the label alone.
+history_rows() {
+	local i width=1
+	for i in "${!counts[@]}"; do
+		(( ${#counts[i]} > width )) && width=${#counts[i]}
+	done
+	for i in "${!labels[@]}"; do
+		printf '%s\0display\x1f%*s  %s\n' "${labels[i]}" "$width" "${counts[i]}" "${labels[i]}"
+	done
+}
 
-	# Exact names, and the rows shown: the active history is marked " *".
-	# The mark is not part of the name, which may itself end in " *", so
-	# a picked row is looked up by its index.
-	mapfile -t names < <(saklasak list-histories --raw)
+menu_histories() {
+	local rows=() names=() counts=() labels=() current active=0 i output code index name
+
+	# Exact names with their entry counts, and the rows shown: the active
+	# history is marked " *". The mark is not part of the name, which may
+	# itself end in " *", so a picked row is looked up by its index. Names
+	# cannot contain a tab.
+	mapfile -t rows < <(saklasak list-histories --raw --counts)
+	names=("${rows[@]#*$'\t'}")
+	counts=("${rows[@]%%$'\t'*}")
 	current=$(saklasak get-history)
 	labels=("${names[@]}")
 	for i in "${!names[@]}"; do
@@ -693,7 +710,7 @@ menu_histories() {
 	key_args "${Histories_Actions[@]}"
 	message_args
 
-	output=$(print_rows "${labels[@]}" |
+	output=$(history_rows |
 		rofi_menu -p "${Prompt_Prefix}Histories" -format 'i:s' \
 			-selected-row "${Histories_Row:-$active}" "${Key_Args[@]}" "${Message_Args[@]}")
 	code=$?
