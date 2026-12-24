@@ -386,6 +386,34 @@ fn get_path_prints_the_image_file() {
     );
 }
 
+/// A position names the entry it named when replace was run, not the one
+/// an entry stored while the replacement was being read moved there.
+#[test]
+fn replace_resolves_the_position_before_reading_input() {
+    use std::io::Write;
+    let env = Env::new();
+    env.add("meant");
+    env.add("newer");
+    let mut replace = env
+        .command(BIN)
+        .args(["replace", "@1"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Waiting for its input, as while the replacement is typed.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    env.add("copied meanwhile");
+    let mut stdin = replace.stdin.take().unwrap();
+    stdin.write_all(b"edited").unwrap();
+    drop(stdin);
+    assert!(replace.wait().unwrap().success());
+    assert_eq!(
+        rows(&env, &["--raw"]),
+        ["copied meanwhile", "newer", "edited"]
+    );
+}
+
 #[test]
 fn replace_keeps_text_exactly_and_merges_duplicates() {
     let env = Env::new();
@@ -960,6 +988,8 @@ fn fail_on_endless_stdin(env: &Env, args: &[&str]) -> String {
 #[test]
 fn input_past_max_entry_size_is_not_read_on() {
     let env = Env::new();
+    // For replace @0 to name, as it does before reading its input.
+    env.add("short");
     env.ok(&["max-entry-size", "1k"]);
     for args in [
         &["add"][..],
@@ -973,6 +1003,7 @@ fn input_past_max_entry_size_is_not_read_on() {
             "{args:?}"
         );
     }
+    env.ok(&["empty"]);
     // Files: one too large on disk, and one without end.
     let mut data = png(1, 1, 0);
     data.resize(2048, 0);

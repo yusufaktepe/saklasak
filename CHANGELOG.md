@@ -155,6 +155,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   database, the entry was replaced as the newest, yet the clipboard was
   not refreshed. It now decides whether to refresh under the lock it
   replaces with.
+- `saklasak replace` and `replace-image` with a position (`@1`) worked
+  out the entry only once they had read the replacement: with a copy
+  stored while it was being typed or piped in, they overwrote the entry
+  that had moved into that position. The position is now worked out
+  first.
 - While capture was paused, a `delete` or `empty` that left the history
   empty could clear the clipboard of an entry added just after it: its
   request to clear, decided before the add, reached the daemon after the

@@ -376,18 +376,23 @@ impl Ctx {
 
     fn replace(&self, p: &mut lexopt::Parser, kind: Kind) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
+        args.expect(
+            1,
+            2,
+            match kind {
+                Kind::Text => "replace ID [TEXT]",
+                Kind::Image => "replace-image ID [FILE|-]",
+            },
+        )?;
         let h = self.active()?;
-        let clip = match kind {
-            Kind::Text => {
-                args.expect(1, 2, "replace ID [TEXT]")?;
-                Clip::Text(text_input(&args, 1, self.max_size()?)?)
-            }
-            Kind::Image => {
-                args.expect(1, 2, "replace-image ID [FILE|-]")?;
-                store::image_clip(file_input(&args, 1, self.max_size()?)?)?
-            }
-        };
+        // Resolved before the input is read, which may take a while: a
+        // position names the entry it named when the command was run, not
+        // whichever entry copies stored meanwhile have moved there.
         let id = self.resolve(&h, &args.positional[0])?;
+        let clip = match kind {
+            Kind::Text => Clip::Text(text_input(&args, 1, self.max_size()?)?),
+            Kind::Image => store::image_clip(file_input(&args, 1, self.max_size()?)?)?,
+        };
         // Replacements keep trailing whitespace exactly as given.
         let clip = store::prepare(clip, &self.store.settings()?, true)?;
         let (stored, newest_changed) = self.store.replace(&h, id, &clip)?;
