@@ -716,14 +716,13 @@ impl Store {
 
     /// Remove image files that no entry references any more.
     ///
-    /// Runs under the write lock: image files are only written while it is
-    /// held (see [`Store::columns`]), so another process cannot save a file
-    /// and point a new row at it between the check and the removal.
+    /// Runs under the write lock, the only time image files are written (see
+    /// [`Store::columns`]), so no other process can save a file and point a
+    /// new row at it between the check and the removal.
     ///
-    /// Called once the entries are deleted and committed, so a failure here
-    /// is only a warning: the change stands, and the command goes on to
-    /// refresh the clipboard. A file left behind is unused, and
-    /// [`Store::cleanup_orphans`] removes it.
+    /// The entries are already deleted and committed by then, so a failure
+    /// is only a warning: the change stands and the command goes on. A file
+    /// left behind is unused; [`Store::cleanup_orphans`] removes it later.
     fn release_images(&self, paths: &[Option<String>]) {
         // Each file once: histories sharing images, as backups do, pass the
         // same path once per history they were pruned from.
@@ -1029,15 +1028,14 @@ impl Store {
         Ok(())
     }
 
-    /// Replace the content of entry `id` (in history `h`) with prepared
-    /// content. If another entry already holds that content, the replaced
-    /// entry is deleted (passing on its favourite mark) and the match is moved
-    /// to the top instead.
+    /// Replace the content of entry `id` in history `h` with prepared
+    /// content. If another entry already holds that content, `id` is deleted
+    /// instead, passing on its favourite mark, and the match moves to the top.
     ///
     /// Also returns whether the newest entry of `h` changed, so that the
-    /// clipboard showing it needs refreshing: on a match, or when `id` was
-    /// the newest. Decided under the write lock: an entry selected while this
-    /// waited for it is the newest by the time it is replaced.
+    /// clipboard needs refreshing: on a match, or when `id` was the newest.
+    /// Decided under the write lock: if `id` was selected while this waited
+    /// for the lock, it is the newest by then.
     pub fn replace(&self, h: &History, id: i64, clip: &Clip) -> Result<(Stored, bool)> {
         let tx = self.write_tx()?;
         let was_newest = self.top(h)? == Some(id);
@@ -1187,11 +1185,11 @@ impl Store {
         Ok(())
     }
 
-    /// Set `ignore-trailing` to `value` and recompute text hashes for it, in
-    /// one transaction: nobody sees the new value with the old hashes, and
-    /// an interrupted change leaves neither. The value it already has needs
-    /// no recomputing, which holds the write lock for a while in a large
-    /// history, unless a recompute is still owed (see [`REHASH_PENDING`]).
+    /// Set `ignore-trailing` to `value` and recompute text hashes to match,
+    /// in one transaction: no one sees the new value with old hashes, and an
+    /// interrupted change leaves neither. An unchanged value skips the
+    /// recompute, which holds the write lock for a while in a large history,
+    /// unless one is still owed (see [`REHASH_PENDING`]).
     ///
     /// [`REHASH_PENDING`]: settings::REHASH_PENDING
     pub fn set_ignore_trailing(&self, value: &str) -> Result<()> {

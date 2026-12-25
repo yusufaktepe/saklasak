@@ -207,13 +207,12 @@ const VACUUM_PAGES_PER_PASS: i64 = 2048;
 
 /// Reclaim free pages once enough have accumulated, and shrink the WAL.
 ///
-/// The database uses `auto_vacuum = INCREMENTAL`, so this is cheap and never
-/// rewrites the whole file the way `VACUUM` does. The daemon runs it on its
-/// only thread, so it never holds it for long: a pass reclaims at most
-/// [`VACUUM_PAGES_PER_PASS`] pages, leaving the rest of a large cleanup to
-/// the passes after the next captures, and it never waits for another
-/// connection: while one holds a lock it is skipped, and tried again after
-/// the next capture.
+/// With `auto_vacuum = INCREMENTAL` this is cheap: it never rewrites the
+/// whole file as `VACUUM` does. It runs on the daemon's only thread, so each
+/// pass is kept short: at most [`VACUUM_PAGES_PER_PASS`] pages, the rest
+/// left to passes after later captures. It never waits for another
+/// connection: while one holds a lock, the pass is skipped until the next
+/// capture.
 pub fn maybe_incremental_vacuum(conn: &Connection) -> Result<()> {
     let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
     if free < VACUUM_THRESHOLD_PAGES {

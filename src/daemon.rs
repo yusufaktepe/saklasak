@@ -77,13 +77,12 @@ pub fn run(paths: &Paths, verbose: bool) -> Result<()> {
     result
 }
 
-/// Make glibc hand buffers over 128 KiB back to the system when they are
-/// freed. By default it raises that threshold after the first large free
-/// and keeps later ones for reuse, so one image capture would leave the
-/// daemon holding a few times the image's size until it exits. This costs
-/// about 1 ms of CPU per MiB captured, for fresh pages; text is unaffected.
-/// `MALLOC_MMAP_THRESHOLD_`, when set, still wins. musl returns large
-/// blocks on its own.
+/// Make glibc return freed buffers over 128 KiB to the system. By default it
+/// raises that threshold after the first large free and keeps later buffers
+/// for reuse, so one image capture could leave the daemon holding several
+/// times the image's size until it exits. The cost is about 1 ms of CPU per
+/// MiB captured; text is unaffected. `MALLOC_MMAP_THRESHOLD_` still
+/// overrides this, and musl returns large blocks by itself.
 fn return_large_buffers() {
     #[cfg(target_env = "gnu")]
     if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
@@ -266,15 +265,15 @@ impl Daemon {
     }
 }
 
-/// Refuse to start if another daemon runs for the socket, before doing any
-/// work: two daemons would clean up and capture for the same data.
+/// Refuse to start if another daemon already runs for this socket, before
+/// doing any work: two daemons would capture and clean up the same data.
 ///
-/// The lock returned, on a file next to the socket, is held while the daemon
-/// runs, so that only one daemon at a time removes, binds and finally
-/// removes the socket: two starting together could otherwise both take a
-/// stale socket for theirs to replace, one removing the other's. The system
-/// releases it however the daemon ends. The file is never removed: a daemon
-/// starting meanwhile could lock the old one while another locks a new one.
+/// The returned lock, on a file next to the socket, is held while the
+/// daemon runs, so only one daemon at a time replaces the socket or removes
+/// it on exit; otherwise two starting together could both replace a stale
+/// socket, one deleting the other's. The system releases the lock however
+/// the daemon ends. The lock file stays: removing it would let two daemons
+/// lock different files.
 fn refuse_if_running(path: &Path) -> Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()

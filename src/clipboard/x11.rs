@@ -257,15 +257,15 @@ impl X11 {
         }
     }
 
-    /// Read the content another client just put on the clipboard. The whole
-    /// capture gets READ_TIMEOUT, as on Wayland: the daemon answers no
-    /// command meanwhile, so a slow owner must not hold it for longer.
+    /// Read the content another client just put on the clipboard, within
+    /// READ_TIMEOUT for the whole capture, as on Wayland: the daemon answers
+    /// no commands meanwhile.
     ///
-    /// The replies go to a window of the capture's own, destroyed when it
-    /// ends: replies carry no request ID, so an owner answering a capture
-    /// that already gave up would otherwise be taken for the next one, its
-    /// data perhaps stored in place of the new copy. Writing to a window
-    /// that is gone fails at that owner instead.
+    /// Replies go to a window made for this capture and destroyed after it.
+    /// X11 replies carry no request ID, so a late reply to a capture that
+    /// already gave up could otherwise be taken for the next one, and its
+    /// data stored in place of the new copy. Sent to a destroyed window, it
+    /// fails at the sender instead.
     fn capture(&mut self, time: Timestamp, policy: &Policy) -> Result<Event> {
         let deadline = Instant::now() + READ_TIMEOUT;
         let win = self.conn.generate_id()?;
