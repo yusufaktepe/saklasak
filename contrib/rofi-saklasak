@@ -435,7 +435,7 @@ diff_entries() {
 }
 
 qr_entry() {
-	local id=$1 file start
+	local id=$1 file start error
 
 	if is_image "$id"; then
 		Status='QR codes are not available for images'
@@ -447,13 +447,23 @@ qr_entry() {
 	rm -f -- "$Tmp/$Script".qr.*.png
 	file=$(mktemp --suffix=.png "$Tmp/$Script.qr.XXXXXX") || return
 
+	# Encoded here, which is quick, so that a failure shows in the menu: an
+	# entry too long for a QR code (about 1.2 KB with the default QR) or
+	# gone meanwhile, when the encoder gets no input.
+	if ! error=$(saklasak get "$id" 2>/dev/null | "${QR[@]}" "$file" 2>&1 >/dev/null); then
+		rm -f -- "$file"
+		error=${error%%$'\n'*}
+		Status="Cannot make a QR code: ${error#Failed to encode the input data: }"
+		[[ $error ]] || Status+="${QR[0]} failed"
+		return
+	fi
+
 	# Shown after rofi closes. A viewer that stayed open a while waited for its
 	# window to close, so the image can go. One that returned at once handed
 	# it to an app that may not have read it yet (xdg-open on GNOME, KDE,
 	# XFCE): it is kept until the next QR code; $XDG_RUNTIME_DIR is cleared
 	# at logout.
 	{
-		saklasak get "$id" | "${QR[@]}" "$file" || { rm -f -- "$file"; exit; }
 		start=$EPOCHSECONDS
 		"${Viewer[@]}" "$file"
 		(( EPOCHSECONDS - start >= 3 )) && rm -f -- "$file"
