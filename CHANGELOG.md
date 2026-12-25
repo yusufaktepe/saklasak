@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- With `images-support off`, `saklasak add-image` and `replace-image`
+  read all their input before refusing it, waiting for a slow or endless
+  source to finish. They now refuse at once.
+
 ## [v0.7.0] - 2026-12-24
 
 ### Added

@@ -1149,7 +1149,7 @@ fn previews_show_every_cut_and_nul() {
 }
 
 /// Run saklasak with `args` on stdin that never ends; the error it exits with.
-/// Fails if it keeps reading.
+/// Fails if it keeps reading where it should have stopped.
 fn fail_on_endless_stdin(env: &Env, args: &[&str]) -> String {
     use std::io::Write;
     use std::process::Stdio;
@@ -1169,13 +1169,37 @@ fn fail_on_endless_stdin(env: &Env, args: &[&str]) -> String {
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             child.kill().unwrap();
-            panic!("saklasak {args:?} kept reading past max-entry-size");
+            panic!("saklasak {args:?} kept reading its input");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
     String::from_utf8(out.stderr).unwrap()
+}
+
+/// With images-support off, image input is refused before any is read: a
+/// slow or endless source is not waited for, a file not loaded.
+#[test]
+fn image_input_is_not_read_while_images_are_off() {
+    let env = Env::new();
+    env.add("short");
+    env.ok(&["images-support", "off"]);
+    for args in [
+        &["add-image"][..],
+        &["add-image", "-"],
+        &["replace-image", "@0"],
+    ] {
+        assert!(
+            fail_on_endless_stdin(&env, args).contains("image support is off"),
+            "{args:?}"
+        );
+    }
+    assert!(
+        env.fail(&["add-image", "/dev/zero"])
+            .contains("image support is off")
+    );
+    assert_eq!(rows(&env, &["--raw"]), ["short"]);
 }
 
 #[test]

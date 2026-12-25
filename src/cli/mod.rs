@@ -236,6 +236,17 @@ impl Ctx {
         Ok(())
     }
 
+    /// Image input from the file or stdin named by argument `i`. Refused
+    /// before any is read while images are off: the input could only be
+    /// refused once read, after waiting for a slow or endless source.
+    fn image_input(&self, args: &Args, i: usize) -> Result<Clip> {
+        let s = self.store.settings()?;
+        if !s.images {
+            return Err(Rejected::ImagesDisabled.into());
+        }
+        store::image_clip(file_input(args, i, s.max_entry_size)?)
+    }
+
     /// The `max-entry-size` limit, applied while input is read.
     fn max_size(&self) -> Result<Option<u64>> {
         Ok(self.store.settings()?.max_entry_size)
@@ -385,7 +396,7 @@ impl Ctx {
     fn add_image(&self, p: &mut lexopt::Parser) -> Result<()> {
         let args = Args::parse(p, &[], &[])?;
         args.expect(0, 1, "add-image [FILE|-]")?;
-        let clip = store::image_clip(file_input(&args, 0, self.max_size()?)?)?;
+        let clip = self.image_input(&args, 0)?;
         self.store_new(&self.active()?, clip)
     }
 
@@ -406,7 +417,7 @@ impl Ctx {
         let id = self.resolve(&h, &args.positional[0])?;
         let clip = match kind {
             Kind::Text => Clip::Text(text_input(&args, 1, self.max_size()?)?),
-            Kind::Image => store::image_clip(file_input(&args, 1, self.max_size()?)?)?,
+            Kind::Image => self.image_input(&args, 1)?,
         };
         // Replacements keep trailing whitespace exactly as given.
         let clip = store::prepare(clip, &self.store.settings()?, true)?;
