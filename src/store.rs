@@ -705,9 +705,11 @@ impl Store {
 
     /// Delete rows matching `cond`, returning their image paths.
     fn delete_where(&self, cond: &str, args: impl rusqlite::Params) -> Result<Vec<Option<String>>> {
+        // Cached: delete runs it once per entry. Each condition is its own
+        // statement, and the few in use all fit in the cache.
         let mut stmt = self
             .conn
-            .prepare(&format!("DELETE FROM entries WHERE {cond} RETURNING path"))?;
+            .prepare_cached(&format!("DELETE FROM entries WHERE {cond} RETURNING path"))?;
         let rows = stmt.query_map(args, |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
