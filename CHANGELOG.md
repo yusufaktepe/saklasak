@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of its type, such as `text/plain;charset=UTF-8`, was skipped, or stored
   as an image when the app offered one too. Type and charset names now
   match in any case, with spaces or quotes as MIME allows.
+- `fzf-saklasak`: with `--print0` or `--read0` in `FZF_DEFAULT_OPTS`, the
+  history picker created a history named after the typed text and the
+  picked one run together (`arcarchive`), or switched to another history
+  than the one picked. It now turns both off, as it does other options
+  that would change how it works.
 
 ## [v0.7.0] - 2026-12-24
 

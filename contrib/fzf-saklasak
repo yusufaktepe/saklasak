@@ -43,9 +43,11 @@ Config=${XDG_CONFIG_HOME:-$HOME/.config}/saklasak/fzf.conf
 State=${FZF_SAKLASAK_STATE:-}
 
 # Options of FZF_DEFAULT_OPTS that would change how the script works, turned
-# off: picking or exiting without asking, reversed order, extra output.
+# off: picking or exiting without asking, reversed order, extra output, and
+# NUL-separated input or output, which would merge the rows it reads or the
+# lines it parses (the main list asks for --read0 after these, so it stays).
 # Colours, height, borders and other keys stay as set there.
-Fzf_Reset=(--no-select-1 --no-exit-0 --no-tac --no-expect)
+Fzf_Reset=(--no-select-1 --no-exit-0 --no-tac --no-expect --no-read0 --no-print0)
 
 # ================================================================== state
 
