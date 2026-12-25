@@ -172,6 +172,10 @@ pub fn choose(types: &[String], policy: &Policy, hint_checked: bool) -> Choice {
     if has(KDE_PASSWORD_HINT) && !hint_checked {
         return Choice::CheckHint(KDE_PASSWORD_HINT);
     }
+    // UTF-8 text first, by the spelling offered: that is the name to ask for.
+    if let Some(t) = types.iter().find(|t| is_utf8_text(t)) {
+        return Choice::Text(t.clone());
+    }
     if let Some(t) = TEXT_TYPES.iter().find(|t| has(t)) {
         return Choice::Text(t.to_string());
     }
@@ -184,6 +188,22 @@ pub fn choose(types: &[String], policy: &Policy, hint_checked: bool) -> Choice {
         }
     }
     Choice::Nothing
+}
+
+/// Whether `t` is `text/plain;charset=utf-8` in any of the spellings MIME
+/// allows: type and charset in any case, spaces around parameters, a quoted
+/// value (RFC 2045, RFC 2046).
+fn is_utf8_text(t: &str) -> bool {
+    let mut parts = t.split(';');
+    parts
+        .next()
+        .is_some_and(|base| base.trim().eq_ignore_ascii_case("text/plain"))
+        && parts.any(|param| {
+            param.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("charset")
+                    && value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+            })
+        })
 }
 
 /// Whether a password-manager hint value marks the content as secret.
@@ -381,6 +401,29 @@ mod tests {
             ..ALL
         };
         assert_eq!(choose(&t, &no_images, false), Choice::Nothing);
+    }
+
+    /// A charset is named in any case, and parameters may have spaces or
+    /// quotes (RFC 2045). The type is read by the spelling offered.
+    #[test]
+    fn chooses_utf8_text_however_spelled() {
+        for spelling in [
+            "text/plain;charset=UTF-8",
+            "text/plain; charset=utf-8",
+            "Text/Plain;Charset=\"Utf-8\"",
+        ] {
+            let t = types(&["image/png", spelling]);
+            assert_eq!(choose(&t, &ALL, false), Choice::Text(spelling.into()));
+        }
+        // Preferred to plain text, as the usual spelling is.
+        let t = types(&["text/plain", "text/plain;charset=UTF-8"]);
+        assert_eq!(
+            choose(&t, &ALL, false),
+            Choice::Text("text/plain;charset=UTF-8".into())
+        );
+        // Another charset is not UTF-8.
+        let t = types(&["text/plain;charset=iso-8859-1"]);
+        assert_eq!(choose(&t, &ALL, false), Choice::Nothing);
     }
 
     #[test]

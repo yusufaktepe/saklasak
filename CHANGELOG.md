@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rofi-saklasak`: making a QR code of an entry too long for one, about
   1.2 KB with the default settings, closed the menu and showed nothing.
   The menu now stays open with the encoder's error.
+- Text copied from an app offering UTF-8 text only under another spelling
+  of its type, such as `text/plain;charset=UTF-8`, was skipped, or stored
+  as an image when the app offered one too. Type and charset names now
+  match in any case, with spaces or quotes as MIME allows.
 
 ## [v0.7.0] - 2026-12-24
 
