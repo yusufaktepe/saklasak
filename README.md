@@ -53,7 +53,7 @@ This works the same way, building from a checkout; run it again after
 updating the source.
 
 SQLite is compiled into the binary by default. To link the system SQLite
-(3.35 or newer, with its development headers) instead, for a smaller binary
+(3.45.3 or newer, with its development headers) instead, for a smaller binary
 that picks up the distribution's SQLite updates, add `--no-default-features`
 to either command.
 

@@ -28,7 +28,8 @@ x11rb = { version = "0.14.0", features = ["xfixes"] }
 [features]
 default = ["bundled-sqlite"]
 # Compile SQLite into the binary instead of linking the system library;
-# build with --no-default-features to link the system SQLite (3.35+).
+# build with --no-default-features to link the system SQLite (3.45.3+, as
+# rusqlite requires).
 bundled-sqlite = ["rusqlite/bundled"]
 
 [profile.release]

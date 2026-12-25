@@ -21,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   picked one run together (`arcarchive`), or switched to another history
   than the one picked. It now turns both off, as it does other options
   that would change how it works.
+- The README gave SQLite 3.35 as the oldest system SQLite to link with
+  `--no-default-features`, but the build needs 3.45.3, as rusqlite does:
+  with an older one, it failed, or the binary would not start. The README
+  now says 3.45.3. The default build, with SQLite compiled in, works
+  whatever the system has.
 
 ## [v0.7.0] - 2026-12-24
 
