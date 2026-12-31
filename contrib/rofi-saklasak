@@ -2,7 +2,7 @@
 # Rofi frontend for saklasak.
 # @url: https://github.com/yusufaktepe/saklasak/blob/master/contrib/rofi-saklasak
 # ---
-# Dependencies: rofi, saklasak, coreutils
+# Dependencies: rofi, saklasak, coreutils, column (util-linux)
 #   paste:   xdotool (X11); wtype (sway, Hyprland, niri...) or ydotool (KDE)
 #   QR code: qrencode
 #   view:    xdg-open (xdg-utils), or set Viewer
@@ -17,7 +17,7 @@
 # ================================================================ settings
 # Override any of these in ${XDG_CONFIG_HOME:-~/.config}/saklasak/rofi.conf
 
-Rofi_Opts=(-i -l 10 -theme-str 'window {width: 60%;}')
+Rofi_Opts=(-i -l 10)
 Prompt_Prefix=' '
 Ballot='✅ '                                      # marks a marked entry ()
 # Runs a command in a new terminal when followed by one. Empty: $TERMINAL -e,
@@ -34,18 +34,19 @@ QR=(qrencode -s 10 -d 300 -v 8 -l H -o)           # followed by the PNG path
 # the pasting keys, which then do nothing: release it at once, or give paste
 # a key without one that rofi leaves free, such as Keys[paste]='F2'.
 Paste_Delay=0.2                                   # ydotool (KDE): seconds for the focus to return
-Primary_Length=90                                 # 0: do not show the primary
+Primary_Length=50                                 # 0: do not show the primary
 Primary_Color='#868686'
 Status_Color='#868686'                            # status, right of the prompt
+Show_Keys=0                                       # 1: show the keys on opening; help toggles them
 
-# Keys of each action.
+# Keys of each action. help shows or hides them in the message bar.
 declare -A Keys=(
 	[clear]='Alt+c'      [toggle]='Alt+p'     [delete]='Alt+d'
 	[edit]='Alt+e'       [archive]='Alt+s'    [fav]='Alt+F'
 	[backup]='Alt+B'     [histories]='Alt+h'  [paste]='Alt+Return'
 	[qr]='Alt+q'         [save]='Alt+o'       [go_default]='Alt+1'
 	[go_archive]='Alt+2' [join]='Alt+j'       [diff]='Alt+i'
-	[favourites]='Alt+v' [mark]='Shift+Return,Alt+m'
+	[favourites]='Alt+v' [mark]='Shift+Return,Alt+m' [help]='F1'
 )
 
 Config=${XDG_CONFIG_HOME:-$HOME/.config}/saklasak/rofi.conf
@@ -68,8 +69,8 @@ Tmp=${XDG_RUNTIME_DIR:-/tmp}
 # this order. Rebinding kb-custom-1..10 also frees their default keys
 # (Alt+1..Alt+0), so Alt+1 and Alt+2 can be used in Keys.
 History_Actions=(clear toggle delete edit archive fav backup histories paste
-	qr save go_default go_archive join diff favourites)
-Histories_Actions=(delete edit histories)
+	qr save go_default go_archive join diff favourites help)
+Histories_Actions=(delete edit histories help)
 
 # ================================================================ terminal
 
@@ -307,6 +308,29 @@ primary_line() {
 	text=${text//[[:space:]]/ }           # all on one line
 	text=${text:0:Primary_Length}         # characters, where printf counts bytes
 	printf '<span color="%s"> primary: %s</span>' "$Primary_Color" "$(escape_markup "$text")"
+}
+
+# The keys of the given actions, in 3 columns. An action with several
+# shows its last one only, to fit: --help lists them all.
+key_table() {
+	local action cells=()
+	for action; do
+		[[ $action == help ]] && continue # not listed
+		cells+=("<b>${Keys[$action]##*,}</b>: $action")
+	done
+	printf '%s\t%s\t%s\n' "${cells[@]}" | column -t -s $'\t'
+}
+
+# Print a menu's message: the text $1, which may be empty, and with
+# Show_Keys on, the keys of the actions in the other arguments below it.
+keys_message() {
+	local text=$1
+	shift
+	if (( Show_Keys )); then
+		[[ $text ]] && text+=$'\n\n'
+		text+=$(key_table "$@")
+	fi
+	printf '%s' "$text"
 }
 
 # ====================================================== actions on entries
@@ -660,6 +684,7 @@ accept_picked() {
 # Run an action on the whole history. Return 1 if it is not one of those.
 history_action() {
 	case $1 in
+		help)       (( Show_Keys = ! Show_Keys )) ;;
 		clear)      clear_history ;;
 		toggle)     toggle_capture ;;
 		backup)     backup_history ;;
@@ -702,7 +727,8 @@ menu_history() {
 	# first one instead, for the next delete to remove.
 	(( Row < ${#IDs[@]} )) || Row=$(( ${#IDs[@]} - 1 ))
 	key_args "${History_Actions[@]}"
-	message_args "$(primary_line)"
+	# mark is rofi's own action (kb-accept-alt), so History_Actions lacks it.
+	message_args "$(keys_message "$(primary_line)" mark "${History_Actions[@]}")"
 
 	output=$(print_rows "${Labels[@]}" |
 		rofi_menu -p "$Prompt_Prefix$History${Favourites_Only:+ ★}" -format 'i:s' -selected-row "${Row:-0}" \
@@ -763,7 +789,7 @@ menu_histories() {
 	Renamed=
 
 	key_args "${Histories_Actions[@]}"
-	message_args
+	message_args "$(keys_message '' "${Histories_Actions[@]}")"
 	# As in menu_history.
 	(( Histories_Row < ${#names[@]} )) || Histories_Row=$(( ${#names[@]} - 1 ))
 
@@ -792,6 +818,7 @@ menu_histories() {
 	State=histories
 	(( index >= 0 )) && Histories_Row=$index # to reopen the menu there
 	case $action in
+		help)      (( Show_Keys = ! Show_Keys )) ;;
 		# These two need a row: typed text that matches none is no history.
 		delete)    (( index >= 0 )) && delete_history "$name" ;;
 		edit)      (( index >= 0 )) && rename_history "$name" ;;
@@ -846,11 +873,13 @@ usage() {
 	help_key "${Keys[backup]}" 'Back up the history as NAME_DATE'
 	help_key "${Keys[toggle]}" 'Pause/resume capture'
 	help_key "${Keys[clear]}" 'Clear the history'
+	help_key "${Keys[help]}" 'Show or hide the keys'
 	printf '\nHistories menu\n'
 	help_key 'Return' 'Switch to the history, or create one named by the typed text'
 	help_key "${Keys[delete]}" 'Delete'
 	help_key "${Keys[edit]}" 'Rename'
 	help_key "${Keys[histories]}, Escape" 'Back to the history'
+	help_key "${Keys[help]}" 'Show or hide the keys'
 	printf '\nSettings: %s\n' "$Config"
 }
 

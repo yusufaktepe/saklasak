@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `rofi-saklasak`: `F1` shows or hides the keys of the menu's actions. Set
+  `Show_Keys=1` to show them when the menu opens.
+
+### Changed
+- `rofi-saklasak`: the menu uses your theme's width instead of 60%.
+
 ## [v0.8.1] - 2026-12-31
 
 ### Added
