@@ -328,7 +328,8 @@ keys_message() {
 	shift
 	if (( Show_Keys )); then
 		[[ $text ]] && text+=$'\n\n'
-		text+=$(key_table "$@")
+		# <tt> draws the table in a monospace font, to keep its columns aligned.
+		text+="<tt>$(key_table "$@")</tt>"
 	fi
 	printf '%s' "$text"
 }
