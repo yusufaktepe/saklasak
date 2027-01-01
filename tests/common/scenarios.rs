@@ -18,6 +18,7 @@ macro_rules! scenario_tests {
             startup_captures_existing_content,
             a_copy_during_a_save_is_kept,
             copied_files_stay_with_their_owner,
+            rich_text_stays_with_its_owner,
             capture_survives_source_exit,
             duplicate_moves_to_top_and_keeps_id,
             large_text_round_trip,
@@ -303,6 +304,20 @@ pub fn copied_files_stay_with_their_owner(d: &dyn Display) {
     // Once it is gone, the path is restored as text.
     drop(manager);
     wait_clipboard(d, &env, "/tmp/a.txt");
+}
+
+/// Text copied with formatting is left with its app, which can still paste it
+/// formatted; the plain text takes over once the app is gone.
+pub fn rich_text_stays_with_its_owner(d: &dyn Display) {
+    let env = env(d);
+    let _daemon = env.daemon();
+    let app = d.offer_with("bold", "text/html", "<b>bold</b>");
+    wait_newest(&env, "bold");
+    settle();
+    assert!(d.types(&env).iter().any(|t| t == "text/html"));
+
+    drop(app);
+    wait_clipboard(d, &env, "bold");
 }
 
 pub fn non_secret_hint_is_captured(d: &dyn Display) {

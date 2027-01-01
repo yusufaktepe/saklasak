@@ -19,7 +19,7 @@ use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 
 use super::{
-    Backend, Event, OWN_MARKER, Payload, Policy, READ_TIMEOUT, capture, offers_files, read_pipe,
+    Backend, Event, OWN_MARKER, Payload, Policy, READ_TIMEOUT, capture, read_pipe, stays_with_owner,
 };
 use crate::model::Clip;
 
@@ -176,9 +176,9 @@ pub struct Wayland {
     protocol: &'static str,
     /// The missing primary selection support was already logged.
     warned_no_primary: bool,
-    /// The change last reported offered files, which keep() leaves with their
-    /// owner.
-    holds_files: bool,
+    /// The change last reported offered files or rich text, which keep()
+    /// leaves with its owner.
+    left_to_owner: bool,
 }
 
 impl Wayland {
@@ -224,7 +224,7 @@ impl Wayland {
             guard: None,
             protocol,
             warned_no_primary: false,
-            holds_files: false,
+            left_to_owner: false,
         })
     }
 
@@ -303,8 +303,8 @@ impl Backend for Wayland {
             bail!("the compositor removed the data-control device");
         }
         let pending = self.state.pending.take();
-        self.holds_files =
-            matches!(&pending, Some(Pending::Offer(_, types)) if offers_files(types));
+        self.left_to_owner =
+            matches!(&pending, Some(Pending::Offer(_, types)) if stays_with_owner(types));
         Ok(match pending {
             None => vec![],
             Some(Pending::Cleared) => vec![Event::Emptied],
@@ -331,7 +331,7 @@ impl Backend for Wayland {
     }
 
     fn keep(&mut self, clip: &Clip) -> Result<()> {
-        if self.holds_files {
+        if self.left_to_owner {
             return Ok(());
         }
         // Prepared before the check: for a large entry this takes long enough

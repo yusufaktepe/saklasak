@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `rofi-saklasak`: the menu uses your theme's width instead of 60%.
+- The daemon leaves formatted text with the app it was copied from, so it
+  pastes with its formatting while that app is running. Before, only the
+  plain text could be pasted.
 
 ## [v0.8.1] - 2026-12-31
 

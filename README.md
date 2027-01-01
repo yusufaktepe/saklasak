@@ -7,8 +7,9 @@ history from the terminal or from scripts.
 
 - **Keeps the clipboard alive.** After a copy the daemon takes ownership
   of the content, so it can still be pasted after the source app exits.
-  Copied files are the exception: they are left with the file manager, and
-  can be pasted as files only while it is running.
+  Copied files and formatted text are the exception: they are left with the
+  source app, and can be pasted as files or with formatting only while it is
+  running.
 - **No duplicates.** Copying something already in the history moves that
   entry to the top (its ID stays the same).
 - **Text and images.** Images are stored as files; the database holds only
@@ -185,11 +186,10 @@ Set `SAKLASAK_BACKEND=x11` or `wayland` to choose the backend yourself, and
   `saklasak compact` runs a full `VACUUM`, removes image files that no
   entry references and rebuilds text previews that earlier versions
   stored incomplete.
-- **Rich formats.** When it takes ownership, saklasak offers the text or the
-  image it stored. Extra formats such as `text/html` from a browser are not
-  kept. Copied files are recorded as text: after the file manager exits, or
-  when you pick the entry from history, pasting gives that text, not the
-  file.
+- **Rich formats.** saklasak stores the text or the image only. Formatting
+  such as `text/html` from a browser is not kept, and copied files are
+  recorded as text: after the source app exits, or when you pick the entry
+  from history, pasting gives the plain text.
 
 `SAKLASAK_DATA_DIR` and `SAKLASAK_SOCKET` override the default locations.
 
